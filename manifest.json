@@ -83,5 +83,7 @@
   "openwrt_per_station_dns": true,
   "openwrt_ssh_real_device_verified": true,
   "openwrt_staging_uci_real_device_verified": true,
-  "openwrt_live_dns_apply_restore_tested": false
+  "openwrt_live_dns_apply_restore_tested": false,
+  "openwrt_live_dns_apply_tested": true,
+  "openwrt_live_dns_restore_tested": false
 }
