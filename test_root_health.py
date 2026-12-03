@@ -1,0 +1,59 @@
+import os,tempfile,time,unittest,json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock,patch
+import root_health as h
+from rooting import RootManager
+from core import WizardError
+
+class HealthTests(unittest.TestCase):
+    def assess(self,observed,alive=True,tcp=True,dns=True):
+        with patch.object(h,'process_alive',return_value=alive),patch.object(h,'reachable',return_value=tcp),patch.object(h,'dns_reachable',return_value=dns):return h.assess(observed,'192.168.1.10',100,now=105)
+    def test_dead_process_invalidates_old_ready_file(self):
+        result=self.assess({'listening':True,'pid':123},alive=False)
+        self.assertFalse(result['listening']);self.assertTrue(result['process_dead'])
+    def test_current_process_is_alive(self):self.assertTrue(h.process_alive(os.getpid(),time.time()))
+    def test_unknown_or_reused_pid_is_not_alive(self):
+        self.assertFalse(h.process_alive(None));self.assertFalse(h.process_alive(-1))
+        if os.name=='nt':self.assertFalse(h.process_alive(os.getpid(),0))
+    def test_missing_permissions_never_claim_ready(self):self.assertFalse(self.assess({'listening':True,'pid':123},alive=None)['listening'])
+    def test_tcp_without_dns_is_not_ready(self):self.assertFalse(self.assess({'listening':True,'pid':123},dns=False)['listening'])
+    def test_missing_tcp_is_not_ready(self):self.assertFalse(self.assess({'listening':True,'pid':123},tcp=False)['listening'])
+    def test_stale_heartbeat_is_not_ready(self):self.assertFalse(self.assess({'listening':True,'pid':123,'heartbeat':80})['listening'])
+    def test_live_process_and_services_are_ready(self):self.assertTrue(self.assess({'listening':True,'pid':123,'heartbeat':100})['listening'])
+    def test_restart_never_restores_dns_or_approves_flash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m=object.__new__(RootManager);m.sessions={'192.168.1.20':{'directory':tmp,'phase':'running','approved_factory':''}};m.app=SimpleNamespace(router_dns=Mock());m.public=lambda:{'192.168.1.20':{'pid':123,'streaming':False}}
+            with patch('rooting.process_alive',return_value=False),patch.object(m,'start') as start:m.restart_observation('192.168.1.20')
+            start.assert_called_once();m.app.router_dns.restore_if_active.assert_not_called();self.assertEqual(m.sessions['192.168.1.20']['approved_factory'],'')
+    def test_restart_refuses_approved_flash(self):
+        m=object.__new__(RootManager);m.sessions={'192.168.1.20':{'approved_factory':'factory'}};m.public=lambda:{}
+        with self.assertRaises(WizardError):m.restart_observation('192.168.1.20')
+    def test_finish_before_adb_gives_specific_error_without_adb_commands(self):
+        m=object.__new__(RootManager)
+        with patch('rooting.reachable',return_value=False),patch('rooting.ADB') as adb,self.assertRaisesRegex(WizardError,'ADB колонки пока недоступен'):m.finish('192.168.1.20')
+        adb.assert_not_called()
+    def test_factory3_stays_observation_until_exact_approval(self):
+        from root_server import request_policy
+        from urllib.parse import urlencode
+        from rooting import CATALOG
+        factory='0.17.1.32.1145264292.20211203.factory-3.FACTORY.factory'
+        self.assertIn(factory,CATALOG['models']['yandexmini_2']['known_factory'])
+        s={'station_ip':'192.168.1.20','device_id':'FIXTURE','platform':'yandexmini_2','version':'target','approved_factory':''}
+        url='/check_updates?'+urlencode({'device_id':'FIXTURE','platform':s['platform'],'version':factory})
+        self.assertEqual(request_policy(s,s['station_ip'],url),'observe');s['approved_factory']=factory;self.assertEqual(request_policy(s,s['station_ip'],url),'allow')
+        self.assertEqual(request_policy(s,'192.168.1.21',url),'deny')
+    def test_public_state_rejects_dead_process_and_preserves_dns_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m=object.__new__(RootManager);m.sessions={'192.168.1.20':{'directory':tmp,'lan_ip':'192.168.1.10','phase':'running'}}
+            (Path(tmp)/'observed.json').write_text('{"listening":true,"pid":123}')
+            with patch('rooting.assess',return_value={'listening':False,'process_dead':True,'message':'DNS still points to PC'}),patch('rooting.reachable',return_value=False):result=m.public()['192.168.1.20']
+            self.assertFalse(result['listening']);self.assertEqual(result['phase'],'stopped');self.assertIn('DNS',result['message'])
+    def test_heartbeat_is_not_a_changing_ui_field(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m=object.__new__(RootManager);m.sessions={'192.168.1.20':{'directory':tmp,'lan_ip':'192.168.1.10','phase':'running'}}
+            (Path(tmp)/'observed.json').write_text('{"listening":true,"pid":123,"heartbeat":100,"helper_revision":1}')
+            with patch('rooting.assess',return_value={'listening':True}),patch('rooting.reachable',return_value=False):result=m.public()['192.168.1.20']
+            self.assertNotIn('heartbeat',result);self.assertTrue(result['helper_current']);self.assertFalse(result['adb_available'])
+
+if __name__=='__main__':unittest.main()

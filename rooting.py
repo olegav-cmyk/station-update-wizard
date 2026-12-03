@@ -4,6 +4,7 @@ from pathlib import Path
 import paramiko
 from Crypto.PublicKey import RSA
 from core import ADB,Q,WizardError,require,save,sha,validate_host,disable_launch,verify_package
+from root_health import assess,process_alive,reachable,HELPER_REVISION
 
 PACKAGE=Path(__file__).resolve().parent;ASSETS=PACKAGE/'vendor/root';CATALOG=json.loads((ASSETS/'manifest.json').read_text(encoding='utf-8'))
 
@@ -33,9 +34,15 @@ class RootManager:
             state=Path(s['directory'])/'observed.json'
             if state.exists():
                 try:
-                    observed=json.loads(state.read_text(encoding='utf-8'));item.update(observed)
+                    observed=json.loads(state.read_text(encoding='utf-8'))
+                    cache=getattr(self,'health_cache',{});key=(observed.get('pid'),observed.get('listening'),state.stat().st_mtime)
+                    previous=cache.get(host,{})
+                    if previous.get('key')!=key or time.monotonic()-previous.get('at',0)>3:
+                        previous={'key':key,'at':time.monotonic(),'health':assess(observed,s['lan_ip'],state.stat().st_mtime),'adb_available':reachable(host,5555)};cache[host]=previous;self.health_cache=cache
+                    item.update({k:v for k,v in observed.items() if k!='heartbeat'});item.update(previous['health']);item['adb_available']=previous['adb_available'];item['helper_current']=observed.get('helper_revision')==HELPER_REVISION
+                    if previous['health'].get('process_dead'):s['phase']='stopped';item['phase']='stopped'
                     if observed.get('listening') is False and s.get('phase')=='running':s['phase']='stopped';item['phase']='stopped'
-                    if s.get('approved_factory') and observed.get('listening') and not observed.get('streaming'):item['message']='Передача проверенного образа разрешена. Дождитесь загрузки новой системы и затем закрепите SSH.'
+                    if s.get('approved_factory') and item.get('listening') and not observed.get('streaming'):item['message']='Передача проверенного образа разрешена. Дождитесь загрузки новой системы и затем закрепите SSH.'
                 except ValueError:pass
             result[host]=item
         return result
@@ -94,6 +101,7 @@ class RootManager:
         save(Path(s['directory'])/'session.json',s)
     def approve(self,host,factory,confirmation,ack):
         s=self.sessions[host];require(s['phase']=='running','Root-стенд не запущен.');observed=json.loads((Path(s['directory'])/'observed.json').read_text(encoding='utf-8'))
+        live=self.public().get(host,{});require(live.get('listening') and live.get('helper_current'),'Перезапустите наблюдение: нужен работающий стенд текущей версии.')
         require(ack is True and confirmation==s['version'],'Подтвердите последствия сброса и полную версию образа.')
         require(factory==observed.get('factory') and observed.get('device_id')==s['device_id'] and observed.get('platform')==s['platform'],'Нет подтверждённого запроса выбранной колонки.')
         require(factory in CATALOG['models'][s['platform']]['known_factory'],'Эта заводская версия не проверена. Автоматическая запись запрещена.')
@@ -103,7 +111,17 @@ class RootManager:
         require(not observed.get('streaming'),'Передача прошивки идёт: остановка стенда сейчас запрещена.')
         if hasattr(self.app,'router_dns'):self.app.router_dns.restore_if_active(host)
         s.update(phase='stopped',approved_factory='',message='Стенд остановлен. Верните штатный DNS колонки на роутере.');save(Path(s['directory'])/'session.json',s);(Path(s['directory'])/'stop.request').touch()
+    def restart_observation(self,host):
+        s=self.sessions[host];observed=self.public().get(host,{})
+        require(not s.get('approved_factory') and not observed.get('streaming'),'Перезапуск наблюдения запрещён после разрешения прошивки.')
+        folder=Path(s['directory']);(folder/'stop.request').touch()
+        for _ in range(100):
+            if process_alive(observed.get('pid')) is False:break
+            time.sleep(.1)
+        else:raise WizardError('Процесс стенда ещё не завершился; второй экземпляр не запускается.')
+        s.update(phase='stopped',approved_factory='');save(folder/'session.json',s);self.start(host)
     def finish(self,host):
+        require(reachable(host,5555),'ADB колонки пока недоступен. Сначала завершите установку проверенного Root-образа и дождитесь включения ADB; одно подключение к Wi-Fi Root не устанавливает.')
         app=self.app;s=self.sessions.get(host);adb=ADB(app.settings['adb'],host);adb.connect();cmd=adb.shell('cat /proc/cmdline').decode();m=re.search(r'(?:^|\s)androidboot\.deviceid=([A-Za-z0-9_-]+)',cmd);require(m is not None,'Не прочитан ID колонки.')
         if s:require(m[1]==s['device_id'],'ADB принадлежит другой колонке.')
         expected=app.coordinator.profiles.get(host,{}).get('device_id')

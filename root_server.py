@@ -3,6 +3,7 @@ import argparse,importlib.util,json,os,re,socket,subprocess,sys,threading,time,u
 from pathlib import Path
 from core import save,require,sha,validate_host
 from rooting import CATALOG,ASSETS
+from root_health import HELPER_REVISION
 
 def request_policy(session,client,path):
     """Pure guard, also exercised without a station or privileged ports."""
@@ -22,7 +23,7 @@ def request_policy(session,client,path):
 
 def run(path):
     path=Path(path);session=json.loads(path.read_text(encoding='utf-8'));validate_host(session['station_ip']);validate_host(session['lan_ip']);require(session['platform'] in CATALOG['models'],'Неизвестная модель Root.')
-    kit=Path(session['kit']);root=path.parent;lock=threading.RLock();state={'factory':'','streaming':False,'listening':False,'message':'Запуск стенда'}
+    kit=Path(session['kit']);root=path.parent;lock=threading.RLock();state={'factory':'','streaming':False,'listening':False,'message':'Запуск стенда','helper_revision':HELPER_REVISION,'heartbeat':time.time()}
     def publish(**data):
         with lock:state.update(data);save(root/'observed.json',state)
     helper=root/'lite-kit-oauth.py';require(sha(helper)==CATALOG['oauth_sha256'],'Изменился OAuth-посредник.')
@@ -88,8 +89,17 @@ def run(path):
                 if (root/'stop.request').exists() and not state['streaming']:
                     firewall(delete=True);publish(listening=False,message='Стенд остановлен. Верните обычный DNS.');os._exit(0)
     threading.Thread(target=stop_loop,daemon=True).start();sys.argv=[str(source),'--dns']
+    def heartbeat():
+        while True:
+            time.sleep(5);publish(heartbeat=time.time())
+    threading.Thread(target=heartbeat,daemon=True).start()
+    if os.name=='nt':
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
     try:module.main()
-    finally:firewall(delete=True);publish(listening=False)
+    finally:
+        firewall(delete=True);publish(listening=False)
+        if os.name=='nt':ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--session',required=True);args=parser.parse_args()

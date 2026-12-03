@@ -13,7 +13,7 @@ class Node {
  querySelectorAll(selector){const result=[];for(const n of this.children){if(selector==='input:checked'&&n.tagName==='input'&&n.checked)result.push(n);if(n.querySelectorAll)result.push(...n.querySelectorAll(selector))}return result}
  get text(){return this.textContent+this.children.map(n=>n.text??n).join(' ')}
 }
-const nodes=new Map();const document={createElement:tag=>new Node(tag),getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Node('div'));return nodes.get(id)}};
+const nodes=new Map();const document={createTextNode:text=>text,createElement:tag=>new Node(tag),getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Node('div'));return nodes.get(id)}};
 const context=vm.createContext({window:{WIZARD_TOKEN:'fixture'},document,console,Date,Map,Number,JSON,Error,fetch:async()=>{throw Error('offline')}});
 const source=fs.readFileSync(__dirname+'/web/assets/app.js','utf8').split("document.querySelectorAll('[data-close]')")[0];
 vm.runInContext(source,context);
@@ -63,4 +63,8 @@ run("state.root_sessions[selectedHost].phase='stopped';renderRoot(device())");
 assert.match(document.getElementById('root-actions').text,/Вернуть прежний IP\/DNS/);
 run("delete state.root_sessions[selectedHost];rootHash='';renderRoot(device())");
 assert.match(document.getElementById('root-actions').text,/Вернуть прежний IP\/DNS/);
+run("state.root_sessions={[selectedHost]:{phase:'running',listening:true,helper_current:true,factory_supported:true,factory:'factory-3',version:'target',adb_available:false,lan_ip:'192.168.1.10'}};state.router_dns={};rootHash='';renderRoot(device())");
+assert.match(document.getElementById('root-actions').text,/Разрешить прошивку Root/);
+assert.match(document.getElementById('root-actions').text,/Закрепление SSH станет доступно/);
+run("document.getElementById('root-confirm').value='typed';state.root_sessions[selectedHost].last_station_request=99;renderRoot(device())");assert.equal(document.getElementById('root-confirm').value,'typed');
 (async()=>{run("document.getElementById('station-dialog').open=true");await run("action('update-station',{host:selectedHost})");assert.match(box.text,/offline/);context.fetch=async()=>({ok:true,json:async()=>({version:'0.5.0'})});await run('poll()');assert.match(document.getElementById('status').textContent,/run-wizard/);assert.equal(await run("action('install-application',{host:selectedHost,application:'deepseek'})"),false);console.log(uiChecks+' UI assertions passed')})().catch(error=>{console.error(error);process.exitCode=1});

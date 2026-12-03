@@ -17,13 +17,14 @@ def network(cidr):
     for host in n.hosts():validate_host(str(host))
     return n
 
-def make_wave(ssid,password,path):
+def make_wave(ssid,password,path,gain=.5,preroll=2):
     require(isinstance(ssid,str) and 0<len(ssid.encode())<=32,'Имя Wi-Fi должно занимать от 1 до 32 байт.')
     require(isinstance(password,str) and 8<=len(password.encode())<=63,'Для WPA/WPA2 укажите пароль длиной 8–63 байта.')
+    require(isinstance(gain,(int,float)) and .1<=gain<=.8 and isinstance(preroll,int) and 0<=preroll<=4,'Неверная громкость или предстарт звукового кода.')
     frame=codec.build_frame(codec.WIFI_TYPE_WPA,ssid,password)
     samples=array.array('h')
-    for frequency in codec.build_tones(frame,preroll=2):
-        samples.extend(int(math.sin(2*math.pi*frequency*i/codec.SR)*16383) for i in range(codec.SYMBOL_SAMPLES))
+    for frequency in codec.build_tones(frame,preroll=preroll):
+        samples.extend(int(math.sin(2*math.pi*frequency*i/codec.SR)*32767*gain) for i in range(codec.SYMBOL_SAMPLES))
     if __import__('sys').byteorder!='little':samples.byteswap()
     with wave.open(str(path),'wb') as out:
         out.setnchannels(1);out.setsampwidth(2);out.setframerate(codec.SR);out.writeframes(samples.tobytes())
@@ -85,19 +86,19 @@ class WifiManager:
         message+=' Привязка к аккаунту Яндекса этой проверкой не подтверждается.'
         self.sessions[host]={'status':'already_connected' if already else 'connected','message':message,'ssid':ssid,**found}
         self.app.event('wifi',{'host':host,'message':message})
-    def connect(self,host,ssid,password,cidr):
+    def connect(self,host,ssid,password,cidr,gain=.5,preroll=2):
         profile=self.target(host);network(cidr)
         # Validate before any sound, even when the station is already online.
         require(isinstance(ssid,str) and 0<len(ssid.encode())<=32,'Укажите SSID длиной 1–32 байта.')
         require(isinstance(password,str) and 8<=len(password.encode())<=63,'Укажите пароль WPA/WPA2 длиной 8–63 байта.')
         found=observe(profile,ssid,cidr)
-        if found:self.finish(host,ssid,found,already=True);return
+        if found and found.get('ssid_verified'):self.finish(host,ssid,found,already=True);return
         require(os.name=='nt','Воспроизведение кода этой версией поддерживается на Windows.')
         folder=self.app.private/'wifi-pairing'/uuid.uuid4().hex;folder.mkdir(parents=True);path=folder/'credentials.PRIVATE.wav'
         session={'status':'sending','ssid':ssid,'message':'Передача звукового кода. Поднесите динамик ПК к Станции в режиме настройки.','cancel':False};self.sessions[host]=session
         import winsound
         try:
-            make_wave(ssid,password,path);self.app.event('wifi',{'host':host,'message':session['message']})
+            make_wave(ssid,password,path,gain,preroll);self.app.event('wifi',{'host':host,'message':session['message']})
             winsound.PlaySound(str(path),winsound.SND_FILENAME|winsound.SND_ASYNC)
             deadline=time.monotonic()+90;next_sound=time.monotonic()+20;plays=1
             while time.monotonic()<deadline:

@@ -1,5 +1,5 @@
 {
-  "version": "0.6.3",
+  "version": "0.6.4",
   "date": "2026-12-03",
   "platforms": [
     "yandexmini_2",
@@ -7,8 +7,8 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 166,
-  "ui_status_regression_checks": 70,
+  "tests_passed": 182,
+  "ui_status_regression_checks": 73,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -83,7 +83,13 @@
   "openwrt_per_station_dns": true,
   "openwrt_ssh_real_device_verified": true,
   "openwrt_staging_uci_real_device_verified": true,
-  "openwrt_live_dns_apply_restore_tested": false,
+  "openwrt_live_dns_apply_restore_tested": true,
   "openwrt_live_dns_apply_tested": true,
-  "openwrt_live_dns_restore_tested": false
+  "openwrt_live_dns_restore_tested": true,
+  "root_live_process_dns_tcp_validation": true,
+  "root_helper_heartbeat": true,
+  "root_observation_restart_preserves_dns": true,
+  "root_factory3_documented_upstream": true,
+  "root_factory3_owner_hardware_flash_tested": false,
+  "wifi_audio_gain_preroll_controls": true
 }

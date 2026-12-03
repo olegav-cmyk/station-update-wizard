@@ -70,7 +70,7 @@ class Application:
             for h,v in list(self.coordinator.devices.items()):devices.setdefault(h,{}).update(v)
             for h,d in devices.items():
                 d.setdefault('thumbnail',thumbnail(d));d.setdefault('suggested_profile',self.configuration.suggest(h,d.get('name','')))
-            return copy.deepcopy({'version':'0.6.3','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
+            return copy.deepcopy({'version':'0.6.4','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
     def start(self,body):
         if body.get('action')=='cancel-wifi':
             self.wifi.sessions.get(body.get('host'),{})['cancel']=True;return
@@ -162,7 +162,7 @@ class Application:
                     raise
                 self.refresh([host]);self.notice=NAMES[application]+': установка и проверки завершены.'
             elif action in ['wifi-connect','wifi-check']:
-                if action=='wifi-connect':self.wifi.connect(host,b.get('ssid'),b.get('password'),b.get('cidr'))
+                if action=='wifi-connect':self.wifi.connect(host,b.get('ssid'),b.get('password'),b.get('cidr'),b.get('gain',.5),b.get('preroll',2))
                 else:require(self.wifi.check(host,b.get('ssid',''),b.get('cidr')),'Подключение выбранной Станции к домашней сети пока не подтверждено.')
                 self.notice=self.wifi.sessions.get(host,{}).get('message','Проверка Wi-Fi завершена.')
             elif action=='remove-application':
@@ -172,6 +172,7 @@ class Application:
             elif action=='install-expert':self.providers.expert_install(host);self.refresh([host]);self.notice='Алиса-Эксперт установлена и проверена.'
             elif action=='root-prepare':self.rooting.prepare(host,b['platform'],b['device_id'],b['lan_ip']);self.notice='Образ Root подготовлен и проверен.'
             elif action=='root-start':self.rooting.start(host);self.notice='Root-стенд запущен в режиме наблюдения.'
+            elif action=='root-restart':self.rooting.restart_observation(host);self.notice='Наблюдение перезапущено, назначенный DNS сохранён. Прошивка не разрешена.'
             elif action=='root-approve':self.rooting.approve(host,b['factory'],b['confirmation'],b.get('ack'));self.notice='Прошивка Root разрешена для выбранной колонки.'
             elif action=='root-finish':self.rooting.finish(host);self.refresh([host]);self.notice='Root и SSH проверены, OTA выключено.'
             elif action in ['router-dns-check','router-dns-apply','router-dns-restore']:
@@ -253,7 +254,7 @@ def handler(app):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=18976);parser.add_argument('--private',type=Path,default=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'StationUpdateWizard');parser.add_argument('--no-browser',action='store_true');parser.add_argument('--config',type=Path);args=parser.parse_args()
     app=Application(args.private,args.config);server=http.server.ThreadingHTTPServer(('127.0.0.1',args.port),handler(app));url=f'http://127.0.0.1:{server.server_port}/?token={app.token}'
-    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.6.3'})
+    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.6.4'})
     print('Мастер обновления Яндекс Станций\n'+url+'\nВо время прошивки не выключайте компьютер и колонки. Закрытие вкладки не останавливает сервер.',flush=True)
     if not any(j['phase'] in ['installing','waiting','recovering','interrupted','verify_failed'] for j in app.coordinator.jobs.values()):app.start({'action':'discover'})
     if not args.no_browser:

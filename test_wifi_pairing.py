@@ -21,6 +21,14 @@ class WifiTests(unittest.TestCase):
     def test_byte_limits_validate_before_writing(self):
         for ssid,password in [('я'*17,'12345678'),('name','short'),('name','я'*32)]:
             with self.assertRaises(WizardError):w.make_wave(ssid,password,'must-not-write.wav')
+    def test_audio_gain_and_preroll_are_bounded(self):
+        for gain,preroll in [(1,2),(.05,2),(.5,5),(.5,-1)]:
+            with self.assertRaises(WizardError):w.make_wave('Home','password','must-not-write.wav',gain,preroll)
+    def test_unverified_lan_presence_does_not_skip_sound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app=Mock();app.private=Path(tmp);app.coordinator.profiles={P['host']:P};m=w.WifiManager(app);audio=Mock(SND_FILENAME=1,SND_ASYNC=2);found={'host':P['host'],'evidence':'MAC ping only','ssid_verified':False}
+            with patch.object(w,'observe',return_value=found),patch.dict(sys.modules,{'winsound':audio}):m.connect(P['host'],'Home','password','192.168.1.0/24')
+            self.assertTrue(any(call.args[0] is not None for call in audio.PlaySound.call_args_list))
     def test_scan_is_private_bounded_ipv4(self):
         for subnet in ['0.0.0.0/0','8.8.8.0/24','192.168.0.0/16','::/120','bad']:
             with self.assertRaises(WizardError):w.network(subnet)

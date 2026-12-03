@@ -135,6 +135,7 @@ class RootGuardTests(unittest.TestCase):
     def test_approval_requires_real_observation_exact_id_and_typed_version(self):
         with tempfile.TemporaryDirectory() as t:
             app=Mock();app.private=Path(t);m=rooting.RootManager(app);s=self.session();s.update(directory=t,phase='running');m.sessions[s['station_ip']]=s;factory=rooting.CATALOG['models']['yandexmini_2']['known_factory'][0]
+            m.public=Mock(return_value={s['station_ip']:{'listening':True,'helper_current':True}})
             core.save(Path(t)/'observed.json',{'factory':factory,'device_id':'OTHER','platform':s['platform']})
             with self.assertRaises(core.WizardError):m.approve(s['station_ip'],factory,s['version'],True)
             core.save(Path(t)/'observed.json',{'factory':factory,'device_id':s['device_id'],'platform':s['platform']})
