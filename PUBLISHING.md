@@ -8,24 +8,24 @@
 но не заменяет проверку содержимого перед первым commit.
 
 Исходники и документация находятся в репозитории; готовые комплекты ZIP и их
-`.sha256` прикладывайте к Releases. Для0.6.0 имеет смысл отметка Pre-release:
+`.sha256` прикладывайте к Releases. Для0.6.1 имеет смысл отметка Pre-release:
 реальная авторизация DeepSeek/Gemini и первичный Root после сброса ещё не проверены.
 В описании релиза сохраните эти ограничения из NEW_ASSISTANTS.md/VERIFICATION.md.
 
 Подготовленный локальный каталог использует ветку codex/public-release,
-не имеет remote и не опубликован. После создания
+подключается к выбранному владельцем remote. Приватность репозитория проверяйте перед загрузкой. После создания
 пустого репозитория в вашем аккаунте и проверки staged-файлов:
 
 ```powershell
 git diff --cached --stat
-git commit -m "Release Station Wizard 0.6.0"
+git commit -m "Release Station Wizard 0.6.1"
 git remote add origin https://github.com/YOUR_ACCOUNT/station-update-wizard.git
 git push -u origin HEAD:main
-git tag v0.6.0
-git push origin v0.6.0
+git tag v0.6.1
+git push origin v0.6.1
 ```
 
-Замените YOUR_ACCOUNT на свой аккаунт. В Releases выберите тег v0.6.0 и прикрепите
+Замените YOUR_ACCOUNT на свой аккаунт. В Releases выберите тег v0.6.1 и прикрепите
 готовый ZIP мастера и SHA-256. Пароли или токены не вставляйте в адрес remote.
 В текущем комплекте есть бинарные компоненты; отдельный Bridge примерно26 МиБ,
 поэтому загрузка всех файлов через браузерный Upload files неудобна: его лимит
@@ -38,7 +38,7 @@ git push origin v0.6.0
 Повторная упаковка из проверенного публичного дерева:
 
 ```powershell
-python tools/package_release.py ../station-update-wizard-0.6.0.zip
+python tools/package_release.py ../station-update-wizard-0.6.1.zip
 ```
 
 Скрипт берёт только перечисленные файлы, обновляет SHA256SUMS, проверяет CRC и

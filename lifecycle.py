@@ -1,0 +1,49 @@
+"""Restart only an authenticated, idle local wizard; never terminate by process name."""
+import base64,json,os,socket,subprocess,time,urllib.parse,urllib.request
+from pathlib import Path
+
+class RestartError(ValueError):pass
+
+def idle(state):
+    if not isinstance(state,dict) or state.get('busy') is not False or state.get('operation'):raise RestartError('Сервер занят или его состояние неизвестно. Перезапуск отложен.')
+    if any(s.get('phase') not in ['prepared','stopped'] for s in state.get('root_sessions',{}).values()):raise RestartError('Работает Root-стенд. Сначала завершите или остановите его.')
+    if any(s.get('status') in ['waiting_login','exchanging','authorized'] for s in state.get('provider_sessions',{}).values()):raise RestartError('Не завершён вход в аккаунт. Перезапуск отложен.')
+    if any(s.get('status') in ['sending','waiting'] for s in state.get('wifi_sessions',{}).values()):raise RestartError('Выполняется настройка Wi-Fi. Перезапуск отложен.')
+
+def endpoint(instance):
+    url=urllib.parse.urlsplit(instance.get('url',''));tokens=urllib.parse.parse_qs(url.query).get('token',[])
+    if url.scheme!='http' or url.hostname!='127.0.0.1' or url.username or len(tokens)!=1 or not 1024<=int(url.port or 0)<=65535:raise RestartError('Неверный адрес работающего мастера.')
+    return url,tokens[0]
+
+def restart_existing(instance,package):
+    url,token=endpoint(instance)
+    request=urllib.request.Request('http://'+url.netloc+'/api/state',headers={'X-Wizard-Token':token})
+    with urllib.request.urlopen(request,timeout=4) as response:state=json.load(response)
+    idle(state)
+    if state.get('graceful_shutdown'):
+        request=urllib.request.Request('http://'+url.netloc+'/api/action',json.dumps({'action':'restart-server'}).encode(),{'X-Wizard-Token':token,'Content-Type':'application/json'})
+        with urllib.request.urlopen(request,timeout=4) as response:
+            if response.status!=202:raise RestartError('Сервер не подтвердил остановку.')
+    else:
+        if os.name!='nt':raise RestartError('Для этой старой версии завершите сервер вручную и повторите запуск.')
+        pid=instance.get('pid');server=str((Path(package)/'server.py').resolve()).replace("'","''")
+        if not isinstance(pid,int) or pid<=1 or pid==os.getpid():raise RestartError('Не подтверждён PID прежнего сервера.')
+        script=f'''$ErrorActionPreference='Stop'
+$p=Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'
+if (!$p -or $p.Name -notmatch '^pythonw?\\.exe$') {{throw 'Not a Python server'}}
+$cmd=$p.CommandLine
+if ($cmd -notmatch '(?i)(?:^|[\\s"\\/])server\\.py(?:[\\s"]|$)') {{throw 'Not a wizard server'}}
+if ($cmd -notmatch '(?i)(?:^|[\\s"])server\\.py(?:[\\s"]|$)' -and $cmd.Replace('/','\\') -notlike '*{server}*') {{throw 'Another project server'}}
+$listeners=@(Get-NetTCPConnection -LocalPort {url.port} -State Listen)
+if ($listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne {pid} -or $listeners[0].LocalAddress -ne '127.0.0.1') {{throw 'Port owner changed'}}
+Stop-Process -Id {pid} -ErrorAction Stop
+'''
+        encoded=base64.b64encode(script.encode('utf-16le')).decode()
+        result=subprocess.run(['powershell','-NoProfile','-NonInteractive','-EncodedCommand',encoded],capture_output=True,timeout=20,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        if result.returncode:raise RestartError('Не удалось подтвердить и остановить старый фоновый сервер. Новый экземпляр не запускался.')
+    for _ in range(60):
+        try:
+            with socket.create_connection(('127.0.0.1',url.port),timeout=.15):pass
+        except OSError:return
+        time.sleep(.15)
+    raise RestartError('Старый сервер ещё освобождает порт. Повторите запуск через несколько секунд.')

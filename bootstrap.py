@@ -29,9 +29,12 @@ def main():
                     except Exception:state={}
                     version=json.loads((package/'manifest.json').read_text(encoding='utf-8')).get('version')
                     if state.get('version')!=version:
-                        print('Работает сервер прежней версии. В его окне нажмите Ctrl+C, затем повторно запустите run-wizard.cmd. Текущие операции сначала должны завершиться.',flush=True)
-                        raise SystemExit(2)
-                    print('Найден работающий экземпляр мастера.',flush=True);open_interface(url);return
+                        from lifecycle import restart_existing,RestartError
+                        print('Обнаружен прежний сервер. Проверяю отсутствие операций и перезапускаю…',flush=True)
+                        try:restart_existing(json.loads(instance.read_text(encoding='utf-8')),package)
+                        except Exception as error:
+                            print(str(error),flush=True);raise SystemExit(2)
+                    else:print('Найден работающий экземпляр мастера.',flush=True);open_interface(url);return
         except Exception:pass
     folder=private/'venv'
     python=folder/('Scripts/python.exe' if os.name=='nt' else 'bin/python')

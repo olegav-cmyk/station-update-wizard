@@ -1,5 +1,5 @@
 {
-  "version": "0.6.0",
+  "version": "0.6.1",
   "date": "2026-12-03",
   "platforms": [
     "yandexmini_2",
@@ -7,7 +7,7 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 140,
+  "tests_passed": 147,
   "ui_status_regression_checks": 64,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
@@ -74,5 +74,10 @@
     "chatgpt",
     "expert",
     "act"
-  ]
+  ],
+  "automatic_python_install": true,
+  "python_install_version": "3.13.17",
+  "python_download_signature_verified": true,
+  "python_fresh_install_hardware_tested": false,
+  "automatic_idle_server_restart": true
 }

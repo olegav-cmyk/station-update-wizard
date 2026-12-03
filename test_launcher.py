@@ -22,12 +22,11 @@ class LauncherTests(unittest.TestCase):
             state=Mock();state.read.return_value=json.dumps({'version':json.loads((Path(bootstrap.__file__).parent/'manifest.json').read_text())['version']}).encode();state.__enter__=Mock(return_value=state);state.__exit__=Mock(return_value=False)
             with patch.dict('bootstrap.os.environ',{'LOCALAPPDATA':t}),patch('bootstrap.urllib.request.urlopen',side_effect=[response,state]),patch('bootstrap.open_interface') as opening,patch('bootstrap.subprocess.run') as spawn,patch('sys.stdout',new_callable=io.StringIO):
                 bootstrap.main();opening.assert_called_once();spawn.assert_not_called()
-    def test_old_server_requires_restart_without_second_process(self):
+    def test_old_server_is_restarted_before_launching_new_process(self):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t)/'StationUpdateWizard';p.mkdir();(p/'instance.json').write_text(json.dumps({'url':'http://127.0.0.1:18976/?token=fixture'}))
             response=Mock();response.read.return_value=b'<meta content="Station Wizard">';response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=False)
             state=Mock();state.read.return_value=b'{}';state.__enter__=Mock(return_value=state);state.__exit__=Mock(return_value=False)
-            with patch.dict('bootstrap.os.environ',{'LOCALAPPDATA':t}),patch('bootstrap.urllib.request.urlopen',side_effect=[response,state]),patch('bootstrap.subprocess.run') as spawn,patch('bootstrap.open_interface') as opening,patch('sys.stdout',new_callable=io.StringIO) as output:
-                with self.assertRaises(SystemExit):bootstrap.main()
-                spawn.assert_not_called();opening.assert_not_called();self.assertIn('Ctrl+C',output.getvalue())
+            with patch.dict('bootstrap.os.environ',{'LOCALAPPDATA':t}),patch('bootstrap.urllib.request.urlopen',side_effect=[response,state]),patch('bootstrap.subprocess.run') as spawn,patch('bootstrap.venv.EnvBuilder'),patch('lifecycle.restart_existing') as restart,patch('sys.stdout',new_callable=io.StringIO):
+                bootstrap.main();restart.assert_called_once();self.assertEqual(spawn.call_count,2)
 if __name__=='__main__':unittest.main()
