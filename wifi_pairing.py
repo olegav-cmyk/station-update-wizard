@@ -17,15 +17,20 @@ def network(cidr):
     for host in n.hosts():validate_host(str(host))
     return n
 
-def make_wave(ssid,password,path,gain=.5,preroll=2,token=None):
+def make_wave(ssid,password,path,gain=.5,preroll=0,token=None):
     require(isinstance(ssid,str) and 0<len(ssid.encode())<=32,'Имя Wi-Fi должно занимать от 1 до 32 байт.')
     require(isinstance(password,str) and 8<=len(password.encode())<=63,'Для WPA/WPA2 укажите пароль длиной 8–63 байта.')
     require(isinstance(gain,(int,float)) and .1<=gain<=.8 and isinstance(preroll,int) and 0<=preroll<=4,'Неверная громкость или предстарт звукового кода.')
     require(token is None or isinstance(token,str) and 0<len(token.encode())<=255,'Неверный код активации. Звук не сформирован.')
     frame=codec.build_frame(codec.WIFI_TYPE_WPA,ssid,password,token if token is not None else codec.DEFAULT_TOKEN)
-    samples=array.array('h')
+    # An ordinary low tone opens the output stream before the acoustic preamble.
+    # It is below the protocol's lowest data tone (1024 Hz).
+    lead_frames=2*codec.SR;fade_frames=int(.02*codec.SR)
+    samples=array.array('h',(int(math.sin(2*math.pi*440*i/codec.SR)*32767*min(gain,.25)*min(1,i/fade_frames,(lead_frames-1-i)/fade_frames)) for i in range(lead_frames)))
+    samples.extend([0]*int(.3*codec.SR))
     for frequency in codec.build_tones(frame,preroll=preroll):
         samples.extend(int(math.sin(2*math.pi*frequency*i/codec.SR)*32767*gain) for i in range(codec.SYMBOL_SAMPLES))
+    samples.extend([0]*int(.3*codec.SR))
     if __import__('sys').byteorder!='little':samples.byteswap()
     with wave.open(str(path),'wb') as out:
         out.setnchannels(1);out.setsampwidth(2);out.setframerate(codec.SR);out.writeframes(samples.tobytes())
@@ -98,7 +103,7 @@ class WifiManager:
         message+=(' В аккаунте Яндекса подтверждены этот device_id и свежие сведения о выбранной сети.' if account_bound else ' Подтверждена только LAN: привязка к аккаунту и доступ в интернет этой проверкой не подтверждаются.')
         self.sessions[host]={'status':'already_connected' if already else 'connected','message':message,'ssid':ssid,'account_bound':account_bound,**found}
         self.app.event('wifi',{'host':host,'message':message})
-    def connect(self,host,ssid,password,cidr,gain=.5,preroll=2,bind_account=False):
+    def connect(self,host,ssid,password,cidr,gain=.5,preroll=0,bind_account=False):
         profile=self.target(host);network(cidr)
         # Validate before any sound, even when the station is already online.
         require(isinstance(ssid,str) and 0<len(ssid.encode())<=32,'Укажите SSID длиной 1–32 байта.')
@@ -115,7 +120,9 @@ class WifiManager:
             def transmit():
                 session.update(status='sending',message='Передача одной попытки по нажатию кнопки. Автоматических повторов нет.')
                 make_wave(ssid,password,path,gain,preroll,self.account.issue_code() if bind_account else None)
-                started=time.time();self.app.event('wifi',{'host':host,'message':session['message']})
+                session.update(gain=gain,preroll=preroll,lead_in_seconds=2,pause_seconds=.3)
+                started=time.time();session['message']='Сначала начальный тон 2 с, пауза 0,3 с, затем один код. Автоматических повторов нет.'
+                self.app.event('wifi',{'host':host,'message':session['message']})
                 require(not session.get('cancel'),'Передача отменена.')
                 winsound.PlaySound(str(path),winsound.SND_FILENAME)
                 path.unlink(missing_ok=True)

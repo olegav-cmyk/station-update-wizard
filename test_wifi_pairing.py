@@ -17,7 +17,7 @@ class WifiTests(unittest.TestCase):
     def test_wave_is_real_pcm_with_expected_length(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'code.wav';w.make_wave('YaRig','11111111',p)
-            with wave.open(str(p)) as f:self.assertEqual((f.getnchannels(),f.getsampwidth(),f.getframerate(),f.getnframes()),(1,2,16000,76800))
+            with wave.open(str(p)) as f:self.assertEqual((f.getnchannels(),f.getsampwidth(),f.getframerate(),f.getnframes()),(1,2,16000,113280))
     def test_byte_limits_validate_before_writing(self):
         for ssid,password in [('я'*17,'12345678'),('name','short'),('name','я'*32)]:
             with self.assertRaises(WizardError):w.make_wave(ssid,password,'must-not-write.wav')
@@ -115,5 +115,18 @@ class WifiTests(unittest.TestCase):
             with self.assertRaises(WizardError):m.repeat(P['host'])
         m.sessions[P['host']]={'status':'waiting'};m.repeat(P['host'])
         with self.assertRaises(WizardError):m.repeat(P['host'])
+
+    def test_startup_loss_leaves_lead_tone_and_complete_preamble(self):
+        import array,math
+        def energy(samples,frequency):
+            real=sum(x*math.cos(2*math.pi*frequency*i/16000) for i,x in enumerate(samples));imag=sum(x*math.sin(2*math.pi*frequency*i/16000) for i,x in enumerate(samples));return real*real+imag*imag
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'code.wav';w.make_wave('YaRig','11111111',path)
+            with wave.open(str(path)) as audio:samples=array.array('h',audio.readframes(audio.getnframes()))
+            # Simulate losing the first second while the output device wakes up.
+            retained=samples[16000:];lead=retained[:640];self.assertGreater(energy(lead,440),energy(lead,6192)*100)
+            self.assertTrue(all(x==0 for x in retained[16000:20800]))
+            header=retained[20800:21440];self.assertGreater(energy(header,6192),energy(header,440)*100)
+            self.assertTrue(all(x==0 for x in retained[-4800:]))
 
 if __name__=='__main__':unittest.main()
