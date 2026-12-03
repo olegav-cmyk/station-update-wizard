@@ -1,0 +1,5 @@
+# Preserve bytes used by the release SHA-256 manifest on every checkout.
+* -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+*.sh text eol=lf
+*.fixed text eol=lf
+S95amneziawg-chatgpt text eol=lf

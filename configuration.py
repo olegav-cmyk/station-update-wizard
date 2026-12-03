@@ -1,5 +1,5 @@
 """Portable settings; local secrets are encrypted, never returned by the state API."""
-import base64,copy,ctypes,json,os,shutil,subprocess
+import base64,copy,ctypes,json,os,re,shutil,subprocess
 from pathlib import Path
 import paramiko
 from core import save,require,validate_host,WizardError
@@ -25,7 +25,7 @@ def unprotect(value):
 class Configuration:
     def __init__(self,private,path=None):
         self.root=Path(private);self.path=Path(path) if path else self.root/'config.json'
-        self.data={'schema':1,'adb':shutil.which('adb') or str(self.root/'tools/platform-tools/adb.exe'),'default_ssh':{'port':2222,'username':'root','key':'','known_hosts':''},'router':{'address':'','login':'root','password_protected':'','known_hosts':'','key':''},'chatgpt':{'model':'gpt-6-luna','reasoning':'high'},'profiles':{}}
+        self.data={'schema':1,'adb':shutil.which('adb') or str(self.root/'tools/platform-tools/adb.exe'),'default_ssh':{'port':2222,'username':'root','key':'','known_hosts':''},'router':{'address':'','port':22,'lan_interface':'lan','login':'root','password_protected':'','known_hosts':'','key':''},'chatgpt':{'model':'gpt-6-luna','reasoning':'high'},'profiles':{}}
         if self.path.exists():self.merge(json.loads(self.path.read_text(encoding='utf-8-sig')))
         else:
             for filename in ['settings.json','profiles.json']:
@@ -52,6 +52,8 @@ class Configuration:
             self.data.setdefault(key,{}).update(incoming)
         router=self.data['router']
         if router.get('address'):validate_host(router['address'])
+        require(1<=int(router.get('port',22))<=65535,'Неверный SSH-порт роутера.')
+        require(bool(re.fullmatch(r'[A-Za-z0-9_]+',router.get('lan_interface','lan'))),'Неверное имя LAN-интерфейса OpenWrt.')
         if self.data['default_ssh'].get('port'):require(1<=int(self.data['default_ssh']['port'])<=65535,'Неверный SSH-порт.')
     def write(self):
         save(self.path,self.data)
@@ -69,9 +71,16 @@ class Configuration:
         for p in self.data['profiles'].values():
             for key in ['key','known_hosts']:
                 if not defaults.get(key) and Path(p.get(key,'')).is_file():defaults[key]=p[key]
+        router=self.data['router']
+        if not router.get('known_hosts') and (ssh/'known_hosts').is_file():router['known_hosts']=str(ssh/'known_hosts')
         source=ssh/'config'
         if source.exists():
             cfg=paramiko.SSHConfig.from_path(str(source));self.ssh_config=cfg
+            if router.get('address'):
+                r=cfg.lookup(router['address'])
+                if not router.get('key') and r.get('identityfile'):router['key']=os.path.expanduser(r['identityfile'][0])
+                if not router.get('known_hosts') and r.get('userknownhostsfile'):
+                    kh=r['userknownhostsfile'];router['known_hosts']=os.path.expanduser(kh[0] if isinstance(kh,list) else kh)
             for alias in cfg.get_hostnames():
                 if '*' in alias or '?' in alias:continue
                 p=cfg.lookup(alias);host=p.get('hostname',alias)

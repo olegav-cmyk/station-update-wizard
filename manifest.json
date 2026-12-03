@@ -1,5 +1,5 @@
 {
-  "version": "0.6.1",
+  "version": "0.6.2",
   "date": "2026-12-03",
   "platforms": [
     "yandexmini_2",
@@ -7,8 +7,8 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 147,
-  "ui_status_regression_checks": 64,
+  "tests_passed": 165,
+  "ui_status_regression_checks": 70,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -79,5 +79,9 @@
   "python_install_version": "3.13.17",
   "python_download_signature_verified": true,
   "python_fresh_install_hardware_tested": false,
-  "automatic_idle_server_restart": true
+  "automatic_idle_server_restart": true,
+  "openwrt_per_station_dns": true,
+  "openwrt_ssh_real_device_verified": true,
+  "openwrt_staging_uci_real_device_verified": true,
+  "openwrt_live_dns_apply_restore_tested": false
 }

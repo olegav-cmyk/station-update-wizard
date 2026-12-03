@@ -51,4 +51,16 @@ run("selectedHost='192.168.1.21'");assert.equal(run('installTarget.host'),'192.1
 run("document.getElementById('api-auth-mode').value='account';apiAuthFields()");assert.equal(document.getElementById('api-key-label').hidden,true);assert.equal(document.getElementById('api-key').required,false);
 run("state.bridge_build={phase:'compiled',latest_tag:'v0.8.2',candidate_id:'fixture'};renderBuilder(device())");assert.match(document.getElementById('bridge-build-actions').text,/Проверить на станции и установить/);
 assert.doesNotMatch(fs.readFileSync(__dirname+'/web/index.html','utf8'),/Claude/);
+// Router recovery controls survive a stopped/missing stand and polling updates.
+run("state.root_sessions={[selectedHost]:{phase:'running',listening:true,lan_ip:'192.168.1.10'}};state.router_dns={[selectedHost]:{status:'ready',message:'OpenWrt ready'}};rootHash='';renderRoot(device())");
+assert.match(document.getElementById('root-actions').text,/Проверить OpenWrt/);
+assert.match(document.getElementById('root-actions').text,/Закрепить IP и назначить DNS/);
+run("state.router_dns[selectedHost]={status:'configured',message:'Configured',request_observed:false};renderRoot(device())");
+assert.match(document.getElementById('root-actions').text,/Ожидается запрос/);
+run("state.router_dns[selectedHost].request_observed=true;renderRoot(device())");
+assert.match(document.getElementById('root-actions').text,/Запрос выбранной колонки к стенду получен/);
+run("state.root_sessions[selectedHost].phase='stopped';renderRoot(device())");
+assert.match(document.getElementById('root-actions').text,/Вернуть прежний IP\/DNS/);
+run("delete state.root_sessions[selectedHost];rootHash='';renderRoot(device())");
+assert.match(document.getElementById('root-actions').text,/Вернуть прежний IP\/DNS/);
 (async()=>{run("document.getElementById('station-dialog').open=true");await run("action('update-station',{host:selectedHost})");assert.match(box.text,/offline/);context.fetch=async()=>({ok:true,json:async()=>({version:'0.5.0'})});await run('poll()');assert.match(document.getElementById('status').textContent,/run-wizard/);assert.equal(await run("action('install-application',{host:selectedHost,application:'deepseek'})"),false);console.log(uiChecks+' UI assertions passed')})().catch(error=>{console.error(error);process.exitCode=1});

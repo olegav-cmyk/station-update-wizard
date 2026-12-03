@@ -9,7 +9,11 @@
   },
   "router": {
     "address": "",
-    "login": "root"
+    "login": "root",
+    "port": 22,
+    "lan_interface": "lan",
+    "key": "",
+    "known_hosts": "%USERPROFILE%/.ssh/known_hosts"
   },
   "chatgpt": {
     "model": "gpt-6-luna",

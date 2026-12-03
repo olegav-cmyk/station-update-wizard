@@ -35,6 +35,7 @@ def run(path):
             except Exception:self._send_json(b'{"error":"configuration_unavailable"}',code=503);return
             decision=request_policy(current,self.client_address[0],self.path)
             if decision=='deny':self._send_json(b'{"error":"not_selected"}',code=403);return
+            publish(last_station_request=time.time())
             q=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             if decision=='observe':
                 value=q.get('version',[''])[0]

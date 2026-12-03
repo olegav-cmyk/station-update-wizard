@@ -37,6 +37,7 @@ class Application:
         from rooting import RootManager
         from wifi_pairing import WifiManager
         from bridge_build import BridgeBuilder
+        from openwrt_dns import OpenWrtDNS
         self.private=Path(private);secure_directory(self.private);self.configuration=Configuration(self.private,configuration_path);self.settings=self.configuration.data
         self.token=secrets.token_urlsafe(32);self.mutex=threading.RLock();self.busy=False;self.operation='';self.error='';self.progress={};self.discovered={};self.notice='Найдите станции — проверки выполнятся автоматически';self.networks=subnets()
         self.operation_host='';self.tracked_host=''
@@ -44,7 +45,7 @@ class Application:
         self.station_operations=json.loads(operations.read_text(encoding='utf-8')) if operations.exists() else {}
         for result in self.station_operations.values():
             if result.get('status')=='running':result.update(status='interrupted',message='Связь с предыдущим процессом мастера потеряна. Проверьте сохранённое задание перед продолжением.')
-        self.coordinator=Coordinator(self.private,self.event,self.configuration);self.providers=ProviderManager(self);self.rooting=RootManager(self);self.wifi=WifiManager(self);self.builder=BridgeBuilder(self)
+        self.coordinator=Coordinator(self.private,self.event,self.configuration);self.providers=ProviderManager(self);self.rooting=RootManager(self);self.wifi=WifiManager(self);self.builder=BridgeBuilder(self);self.router_dns=OpenWrtDNS(self)
         if not self.settings['router'].get('address'):
             gateway=network_gateway(self.networks)
             if gateway:self.settings['router']['address']=gateway;self.configuration.write()
@@ -69,7 +70,7 @@ class Application:
             for h,v in list(self.coordinator.devices.items()):devices.setdefault(h,{}).update(v)
             for h,d in devices.items():
                 d.setdefault('thumbnail',thumbnail(d));d.setdefault('suggested_profile',self.configuration.suggest(h,d.get('name','')))
-            return copy.deepcopy({'version':'0.6.1','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'wifi_sessions':self.wifi.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
+            return copy.deepcopy({'version':'0.6.2','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
     def start(self,body):
         if body.get('action')=='cancel-wifi':
             self.wifi.sessions.get(body.get('host'),{})['cancel']=True;return
@@ -109,6 +110,9 @@ class Application:
             elif action=='profile':
                 c.profile(b['profile']);self.refresh([b['profile']['host']]);self.notice='Подключение сохранено, проверки выполнены.'
             elif action=='configuration':
+                incoming_router=b['configuration'].get('router',{})
+                if any(s.get('status') in ['applying','configured','restore_required'] for s in self.router_dns.sessions.values()):
+                    require(all(str(incoming_router.get(k,self.settings['router'].get(k,default)))==str(self.settings['router'].get(k,default)) for k,default in [('address',''),('port',22)]),'Сначала верните DNS перед сменой роутера.')
                 self.configuration.merge(b['configuration']);self.configuration.write();c.profiles=self.settings['profiles'];self.notice='Конфигурация сохранена. Пароль роутера защищён Windows DPAPI.'
             elif action=='configuration-auto':
                 self.configuration.autofill();self.networks=subnets()
@@ -170,6 +174,12 @@ class Application:
             elif action=='root-start':self.rooting.start(host);self.notice='Root-стенд запущен в режиме наблюдения.'
             elif action=='root-approve':self.rooting.approve(host,b['factory'],b['confirmation'],b.get('ack'));self.notice='Прошивка Root разрешена для выбранной колонки.'
             elif action=='root-finish':self.rooting.finish(host);self.refresh([host]);self.notice='Root и SSH проверены, OTA выключено.'
+            elif action in ['router-dns-check','router-dns-apply','router-dns-restore']:
+                self.event('router',{'host':host,'message':'Проверка OpenWrt и настройки DNS выбранной колонки…'})
+                if action=='router-dns-check':self.router_dns.check(host)
+                elif action=='router-dns-apply':self.router_dns.apply(host)
+                else:self.router_dns.restore_if_active(host)
+                self.notice=self.router_dns.sessions.get(host,{}).get('message','Проверка завершена.')
             elif action=='root-stop':self.rooting.stop(host);self.notice='Запрошена остановка Root-стенда. Верните обычный DNS.'
             elif action=='adb-tools':self.install_tools();self.configuration.write();self.notice='Platform-Tools установлены.'
             elif action=='folder':
@@ -243,7 +253,7 @@ def handler(app):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=18976);parser.add_argument('--private',type=Path,default=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'StationUpdateWizard');parser.add_argument('--no-browser',action='store_true');parser.add_argument('--config',type=Path);args=parser.parse_args()
     app=Application(args.private,args.config);server=http.server.ThreadingHTTPServer(('127.0.0.1',args.port),handler(app));url=f'http://127.0.0.1:{server.server_port}/?token={app.token}'
-    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.6.1'})
+    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.6.2'})
     print('Мастер обновления Яндекс Станций\n'+url+'\nВо время прошивки не выключайте компьютер и колонки. Закрытие вкладки не останавливает сервер.',flush=True)
     if not any(j['phase'] in ['installing','waiting','recovering','interrupted','verify_failed'] for j in app.coordinator.jobs.values()):app.start({'action':'discover'})
     if not args.no_browser:

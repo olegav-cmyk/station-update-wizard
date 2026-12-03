@@ -40,6 +40,7 @@ class RootManager:
             result[host]=item
         return result
     def prepare(self,host,platform,device_id,lan_ip):
+        require(not hasattr(self.app,'router_dns') or not any(s.get('status') in ['applying','configured','restore_required'] for s in self.app.router_dns.sessions.values()),'Сначала верните прежний DNS колонки.')
         validate_host(host);validate_host(lan_ip);require(platform in CATALOG['models'],'Root этой модели не реализован.')
         # Preparing files/observation before a physical reset never authorizes flashing.
         detected=self.app.coordinator.devices.get(host,{}).get('platform')
@@ -72,7 +73,12 @@ class RootManager:
         session={'session_id':folder.name,'host':host,'station_ip':host,'device_id':device_id,'platform':platform,'version':model['version'],'lan_ip':lan_ip,'directory':str(folder),'kit':str(kit),'phase':'prepared','message':'Образ проверен. Перед запуском закрепите IP колонки и направьте её DNS на LAN-адрес этого ПК.','approved_factory':''}
         save(folder/'session.json',session);self.sessions[host]=session
     def start(self,host):
-        s=self.sessions[host];require(s['phase']=='prepared','Сначала подготовьте образ Root.');require(os.name=='nt','Root-стенд этой версии запускается из Windows.')
+        s=self.sessions[host];require(s['phase'] in ['prepared','stopped'],'Сначала подготовьте образ Root.');require(os.name=='nt','Root-стенд этой версии запускается из Windows.')
+        require(not self.public().get(host,{}).get('listening'),'Предыдущий стенд ещё останавливается.')
+        folder=Path(s['directory']);fw=Path(s['kit'])/'firmware'/s['platform']/(s['version']+'.zip')
+        require(sha(fw)==CATALOG['models'][s['platform']]['sha256'],'Образ Root изменился. Повторно подготовьте его.')
+        s['approved_factory']='';save(folder/'session.json',s)
+        for old in ['stop.request','observed.json']:(folder/old).unlink(missing_ok=True)
         # Fixed helper and a private JSON path; no credentials are put on the command line.
         ps=PACKAGE/'start-root.ps1';args=['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(ps),'-Python',sys.executable,'-Session',str(Path(s['directory'])/'session.json')]
         r=subprocess.run(args,capture_output=True,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW);require(r.returncode==0,'Root-стенд не запущен. Проверьте запрос UAC и свободные порты 53/80/443.')
@@ -95,6 +101,7 @@ class RootManager:
     def stop(self,host):
         s=self.sessions[host];observed=self.public().get(host,{})
         require(not observed.get('streaming'),'Передача прошивки идёт: остановка стенда сейчас запрещена.')
+        if hasattr(self.app,'router_dns'):self.app.router_dns.restore_if_active(host)
         s.update(phase='stopped',approved_factory='',message='Стенд остановлен. Верните штатный DNS колонки на роутере.');save(Path(s['directory'])/'session.json',s);(Path(s['directory'])/'stop.request').touch()
     def finish(self,host):
         app=self.app;s=self.sessions.get(host);adb=ADB(app.settings['adb'],host);adb.connect();cmd=adb.shell('cat /proc/cmdline').decode();m=re.search(r'(?:^|\s)androidboot\.deviceid=([A-Za-z0-9_-]+)',cmd);require(m is not None,'Не прочитан ID колонки.')
@@ -174,7 +181,7 @@ echo ROOT_WRITTEN
                 with Device(profile) as d:
                     require(d.run('id -u').strip()==b'0' and b'ubi0:rootfs / ubifs ro,' in d.read('/proc/mounts'),'Root/RO не подтверждены.')
                     require(b'--updatesd' not in d.read(Q+'/launch.json'),'OTA осталось включённым.')
-                    if s:self.stop(host)
-                    app.event('root',{'host':host,'message':'Root, SSH по ключу и блокировка OTA проверены после перезагрузки. Верните обычный DNS.'});return
-            except Exception:time.sleep(3)
+            except Exception:time.sleep(3);continue
+            if s:self.stop(host)
+            app.event('root',{'host':host,'message':'Root, SSH по ключу и блокировка OTA проверены после перезагрузки. Автоматическая настройка DNS возвращена; ручную настройку верните самостоятельно.'});return
         raise WizardError('Не подтверждён SSH после перезагрузки. Root ADB и резервные копии оставлены для восстановления.')
