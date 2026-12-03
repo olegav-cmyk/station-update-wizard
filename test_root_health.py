@@ -56,4 +56,25 @@ class HealthTests(unittest.TestCase):
             with patch('rooting.assess',return_value={'listening':True}),patch('rooting.reachable',return_value=False):result=m.public()['192.168.1.20']
             self.assertNotIn('heartbeat',result);self.assertTrue(result['helper_current']);self.assertFalse(result['adb_available'])
 
+    def dns_manager(self,tmp):
+        m=object.__new__(RootManager);m.sessions={'192.168.1.20':{'directory':tmp,'lan_ip':'192.168.1.10'}};dns=Mock();dns.sessions={'192.168.1.20':{'status':'configured'}};m.app=SimpleNamespace(router_dns=dns);return m,dns
+    def test_dns_renew_waits_for_station_before_helper_can_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m,dns=self.dns_manager(tmp);device=Mock();device.read.side_effect=[b'forward-addr: "192.168.1.10"',b'forward-addr: "192.168.1.1"']
+            with patch('core.Device') as connection,patch('rooting.time.sleep'):
+                connection.return_value.__enter__.return_value=device;m.restore_station_dns('192.168.1.20',{})
+            dns.restore_if_active.assert_called_once_with('192.168.1.20');self.assertEqual(device.read.call_count,2)
+            self.assertEqual(device.run.call_args_list[0].args,('dhcpcd -n wlan0',));self.assertNotIn('dns_renew_pending',m.sessions['192.168.1.20'])
+    def test_dns_renew_failure_preserves_pending_recovery_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m,dns=self.dns_manager(tmp);device=Mock();device.read.return_value=b'forward-addr: "192.168.1.10"'
+            with patch('core.Device') as connection,patch('rooting.time.sleep'),self.assertRaisesRegex(WizardError,'Стенд оставлен включённым'):
+                connection.return_value.__enter__.return_value=device;m.restore_station_dns('192.168.1.20',{})
+            self.assertTrue(m.sessions['192.168.1.20']['dns_renew_pending']);self.assertTrue(json.loads((Path(tmp)/'session.json').read_text())['dns_renew_pending'])
+    def test_manual_dns_without_managed_change_is_left_to_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m,dns=self.dns_manager(tmp);dns.sessions={}
+            with patch('core.Device') as device:m.restore_station_dns('192.168.1.20',{})
+            device.assert_not_called();dns.restore_if_active.assert_not_called()
+
 if __name__=='__main__':unittest.main()

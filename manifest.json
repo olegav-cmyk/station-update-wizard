@@ -7,7 +7,7 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 195,
+  "tests_passed": 198,
   "ui_status_regression_checks": 80,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,

@@ -120,6 +120,26 @@ class RootManager:
             time.sleep(.1)
         else:raise WizardError('Процесс стенда ещё не завершился; второй экземпляр не запускается.')
         s.update(phase='stopped',approved_factory='');save(folder/'session.json',s);self.start(host)
+    def restore_station_dns(self,host,profile):
+        """Keep the helper alive until the station has stopped using its temporary DNS."""
+        dns=getattr(self.app,'router_dns',None);s=self.sessions.get(host)
+        if not dns or not s:return
+        active=dns.sessions.get(host,{}).get('status') in ['applying','configured','restore_required']
+        if not active and not s.get('dns_renew_pending'):return
+        pc=validate_host(s['lan_ip']);s['dns_renew_pending']=True;save(Path(s['directory'])/'session.json',s)
+        dns.restore_if_active(host)
+        from core import Device
+        with Device(profile) as d:d.run('dhcpcd -n wlan0')
+        for _ in range(20):
+            try:
+                with Device(profile) as d:
+                    addresses=re.findall(r'forward-addr:\s*"([^"\s]+)"',d.read('/tmp/unbound/unbound.conf').decode())
+                    if addresses and pc not in addresses:
+                        d.run('nslookup quasar.yandex.net',timeout=10)
+                        s.pop('dns_renew_pending',None);save(Path(s['directory'])/'session.json',s);return
+            except Exception:pass
+            time.sleep(2)
+        raise WizardError('DNS на роутере возвращён, но колонка ещё использует временный DNS или не разрешает имена. Стенд оставлен включённым; проверьте подключение перед его остановкой.')
     def finish(self,host):
         require(reachable(host,5555),'ADB колонки пока недоступен. Сначала завершите установку проверенного Root-образа и дождитесь включения ADB; одно подключение к Wi-Fi Root не устанавливает.')
         app=self.app;s=self.sessions.get(host);adb=ADB(app.settings['adb'],host);adb.connect();cmd=adb.shell('cat /proc/cmdline').decode();m=re.search(r'(?:^|\s)androidboot\.deviceid=([A-Za-z0-9_-]+)',cmd);require(m is not None,'Не прочитан ID колонки.')
@@ -200,6 +220,7 @@ echo ROOT_WRITTEN
                     require(d.run('id -u').strip()==b'0' and b'ubi0:rootfs / ubifs ro,' in d.read('/proc/mounts'),'Root/RO не подтверждены.')
                     require(b'--updatesd' not in d.read(Q+'/launch.json'),'OTA осталось включённым.')
             except Exception:time.sleep(3);continue
-            if s:self.stop(host)
+            if s:
+                self.restore_station_dns(host,profile);self.stop(host)
             app.event('root',{'host':host,'message':'Root, SSH по ключу и блокировка OTA проверены после перезагрузки. Автоматическая настройка DNS возвращена; ручную настройку верните самостоятельно.'});return
         raise WizardError('Не подтверждён SSH после перезагрузки. Root ADB и резервные копии оставлены для восстановления.')
