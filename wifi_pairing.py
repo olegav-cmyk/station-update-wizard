@@ -17,11 +17,12 @@ def network(cidr):
     for host in n.hosts():validate_host(str(host))
     return n
 
-def make_wave(ssid,password,path,gain=.5,preroll=2):
+def make_wave(ssid,password,path,gain=.5,preroll=2,token=None):
     require(isinstance(ssid,str) and 0<len(ssid.encode())<=32,'Имя Wi-Fi должно занимать от 1 до 32 байт.')
     require(isinstance(password,str) and 8<=len(password.encode())<=63,'Для WPA/WPA2 укажите пароль длиной 8–63 байта.')
     require(isinstance(gain,(int,float)) and .1<=gain<=.8 and isinstance(preroll,int) and 0<=preroll<=4,'Неверная громкость или предстарт звукового кода.')
-    frame=codec.build_frame(codec.WIFI_TYPE_WPA,ssid,password)
+    require(token is None or isinstance(token,str) and 0<len(token.encode())<=255,'Неверный код активации. Звук не сформирован.')
+    frame=codec.build_frame(codec.WIFI_TYPE_WPA,ssid,password,token if token is not None else codec.DEFAULT_TOKEN)
     samples=array.array('h')
     for frequency in codec.build_tones(frame,preroll=preroll):
         samples.extend(int(math.sin(2*math.pi*frequency*i/codec.SR)*32767*gain) for i in range(codec.SYMBOL_SAMPLES))
@@ -68,7 +69,13 @@ def observe(profile,ssid,cidr,seconds=2):
     return None
 
 class WifiManager:
-    def __init__(self,app):self.app=app;self.sessions={}
+    def __init__(self,app):self.app=app;self.sessions={};self._account=None
+    @property
+    def account(self):
+        if self._account is None:
+            from setup_account import SetupAccount
+            self._account=SetupAccount(self.app.private)
+        return self._account
     def public(self):return {h:{k:v for k,v in s.items() if k!='cancel'} for h,s in self.sessions.items()}
     def check(self,host,ssid,cidr):
         profile=self.target(host);found=observe(profile,ssid,cidr)
@@ -80,34 +87,48 @@ class WifiManager:
         p=dict(self.app.coordinator.profiles[host]);require(p.get('model_id') in ['YNDX-00020','YNDX-00021','YNDX-00051'],'Звуковая настройка доступна для проверенных моделей Станций.')
         require(re.fullmatch(r'[A-Za-z0-9_-]{4,80}',p.get('device_id','')),'Укажите настоящий идентификатор выбранной Станции.')
         return p
-    def finish(self,host,ssid,found,already=False):
+    def finish(self,host,ssid,found,already=False,account_bound=False):
         message=('Станция уже была в сети: ' if already else 'Появление Станции в сети подтверждено: ')+found['host']+'. '+found['evidence']+'.'
         if not found['ssid_verified']:message+=' Имя Wi-Fi без Root не прочитано; подтверждён доступ в указанной подсети.'
-        message+=' Привязка к аккаунту Яндекса этой проверкой не подтверждается.'
-        self.sessions[host]={'status':'already_connected' if already else 'connected','message':message,'ssid':ssid,**found}
+        message+=(' В аккаунте Яндекса подтверждены этот device_id и свежие сведения о выбранной сети.' if account_bound else ' Подтверждена только LAN: привязка к аккаунту и доступ в интернет этой проверкой не подтверждаются.')
+        self.sessions[host]={'status':'already_connected' if already else 'connected','message':message,'ssid':ssid,'account_bound':account_bound,**found}
         self.app.event('wifi',{'host':host,'message':message})
-    def connect(self,host,ssid,password,cidr,gain=.5,preroll=2):
+    def connect(self,host,ssid,password,cidr,gain=.5,preroll=2,bind_account=False):
         profile=self.target(host);network(cidr)
         # Validate before any sound, even when the station is already online.
         require(isinstance(ssid,str) and 0<len(ssid.encode())<=32,'Укажите SSID длиной 1–32 байта.')
         require(isinstance(password,str) and 8<=len(password.encode())<=63,'Укажите пароль WPA/WPA2 длиной 8–63 байта.')
+        require(isinstance(bind_account,bool),'Неверный режим привязки аккаунта.')
+        if bind_account:self.account.master()
         found=observe(profile,ssid,cidr)
-        if found and found.get('ssid_verified'):self.finish(host,ssid,found,already=True);return
+        if not bind_account and found and found.get('ssid_verified'):self.finish(host,ssid,found,already=True);return
         require(os.name=='nt','Воспроизведение кода этой версией поддерживается на Windows.')
         folder=self.app.private/'wifi-pairing'/uuid.uuid4().hex;folder.mkdir(parents=True);path=folder/'credentials.PRIVATE.wav'
         session={'status':'sending','ssid':ssid,'message':'Передача звукового кода. Поднесите динамик ПК к Станции в режиме настройки.','cancel':False};self.sessions[host]=session
         import winsound
         try:
-            make_wave(ssid,password,path,gain,preroll);self.app.event('wifi',{'host':host,'message':session['message']})
+            started=time.time()
+            def prepare_sound():make_wave(ssid,password,path,gain,preroll,self.account.issue_code() if bind_account else None)
+            prepare_sound();self.app.event('wifi',{'host':host,'message':session['message']})
             winsound.PlaySound(str(path),winsound.SND_FILENAME|winsound.SND_ASYNC)
             deadline=time.monotonic()+90;next_sound=time.monotonic()+20;plays=1
             while time.monotonic()<deadline:
                 require(not session.get('cancel'),'Настройка Wi-Fi остановлена. Повторное подключение не запускается.')
                 found=observe(profile,ssid,cidr)
-                if found:self.finish(host,ssid,found);return
+                if found:
+                    if bind_account:
+                        session.update(status='verifying_account',message='LAN найдена. Проверяем в аккаунте Яндекса точный device_id и свежие сведения о Wi-Fi…')
+                        self.app.event('wifi',{'host':host,'message':session['message']});verify_until=time.monotonic()+90
+                        while time.monotonic()<verify_until:
+                            require(not session.get('cancel'),'Проверка привязки отменена; наличие LAN не означает успешную привязку.')
+                            if self.account.verify(profile['device_id'],ssid,found['host'],started):self.finish(host,ssid,found,account_bound=True);return
+                            time.sleep(3)
+                        raise WizardError('LAN работает, но свежая привязка к аккаунту Яндекса не подтверждена. Наличие IP не засчитано как полная настройка.')
+                    self.finish(host,ssid,found);return
                 session.update(status='waiting',message='Ждём выбранную Станцию в сети: проверяем её device_id или сохранённый MAC.')
                 self.app.event('wifi',{'host':host,'message':session['message']})
                 if plays<3 and time.monotonic()>=next_sound:
+                    if bind_account:prepare_sound()
                     winsound.PlaySound(str(path),winsound.SND_FILENAME|winsound.SND_ASYNC);plays+=1;next_sound=time.monotonic()+20
                 time.sleep(1)
             raise WizardError('За 90 секунд появление выбранной Станции в сети не подтверждено. Проверьте режим настройки, пароль и динамик ПК. Успех не засчитан.')

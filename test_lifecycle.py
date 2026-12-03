@@ -21,7 +21,7 @@ class RestartTests(unittest.TestCase):
             finally:server.shutdown();server.server_close()
     def test_only_idle_without_live_setup_can_restart(self):
         lifecycle.idle({'busy':False,'operation':'','root_sessions':{'station':{'phase':'prepared'}}})
-        for state in [{},{'busy':True},{'busy':False,'operation':'install'},{'busy':False,'root_sessions':{'station':{'phase':'running'}}},{'busy':False,'provider_sessions':{'station':{'status':'waiting_login'}}},{'busy':False,'wifi_sessions':{'station':{'status':'sending'}}}]:
+        for state in [{},{'busy':True},{'busy':False,'operation':'install'},{'busy':False,'root_sessions':{'station':{'phase':'running'}}},{'busy':False,'provider_sessions':{'station':{'status':'waiting_login'}}},{'busy':False,'wifi_sessions':{'station':{'status':'sending'}}},{'busy':False,'wifi_account':{'status':'waiting_login'}},{'busy':False,'wifi_sessions':{'station':{'status':'verifying_account'}}}]:
             with self.subTest(state=state),self.assertRaises(lifecycle.RestartError):lifecycle.idle(state)
     def test_unknown_remote_endpoint_rejected(self):
         for url in ['https://127.0.0.1:18976/?token=fixture','http://192.168.1.20:18976/?token=fixture','http://user@127.0.0.1:18976/?token=fixture','http://127.0.0.1:18976/?token=a&token=b']:

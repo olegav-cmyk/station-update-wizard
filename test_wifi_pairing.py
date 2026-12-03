@@ -29,6 +29,16 @@ class WifiTests(unittest.TestCase):
             app=Mock();app.private=Path(tmp);app.coordinator.profiles={P['host']:P};m=w.WifiManager(app);audio=Mock(SND_FILENAME=1,SND_ASYNC=2);found={'host':P['host'],'evidence':'MAC ping only','ssid_verified':False}
             with patch.object(w,'observe',return_value=found),patch.dict(sys.modules,{'winsound':audio}):m.connect(P['host'],'Home','password','192.168.1.0/24')
             self.assertTrue(any(call.args[0] is not None for call in audio.PlaySound.call_args_list))
+    def test_account_setup_uses_real_code_and_checks_cloud(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app=Mock();app.private=Path(tmp);app.coordinator.profiles={P['host']:P};m=w.WifiManager(app);m._account=Mock();m._account.issue_code.return_value='fresh-activation-code';m._account.verify.return_value=True;audio=Mock(SND_FILENAME=1,SND_ASYNC=2);found={'host':P['host'],'evidence':'exact MAC','ssid_verified':False}
+            with patch.object(w,'observe',side_effect=[None,found]),patch.dict(sys.modules,{'winsound':audio}),patch.object(w,'make_wave') as wave:m.connect(P['host'],'Home','password','192.168.1.0/24',bind_account=True)
+            self.assertEqual(wave.call_args.args[-1],'fresh-activation-code');self.assertTrue(m.public()[P['host']]['account_bound']);m._account.verify.assert_called_once();self.assertNotIn('fresh-activation-code',str(m.public()))
+    def test_account_code_failure_does_not_play_lan_placeholder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app=Mock();app.private=Path(tmp);app.coordinator.profiles={P['host']:P};m=w.WifiManager(app);m._account=Mock();m._account.issue_code.side_effect=WizardError('No code');audio=Mock(SND_FILENAME=1,SND_ASYNC=2)
+            with patch.object(w,'observe',return_value=None),patch.dict(sys.modules,{'winsound':audio}),self.assertRaises(WizardError):m.connect(P['host'],'Home','password','192.168.1.0/24',bind_account=True)
+            self.assertEqual(audio.PlaySound.call_args_list, [__import__('unittest.mock',fromlist=['call']).call(None,0)]);self.assertFalse(list(Path(tmp).rglob('*.wav')))
     def test_scan_is_private_bounded_ipv4(self):
         for subnet in ['0.0.0.0/0','8.8.8.0/24','192.168.0.0/16','::/120','bad']:
             with self.assertRaises(WizardError):w.network(subnet)

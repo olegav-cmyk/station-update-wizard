@@ -1,6 +1,7 @@
 [
   ".gitattributes",
   ".gitignore",
+  "ACOUSTIC_SETUP.md",
   "CONTRIBUTING.md",
   "LICENSE",
   "MODEL_COMPATIBILITY.md",
@@ -42,6 +43,7 @@
   "run-wizard.cmd",
   "run-wizard.ps1",
   "server.py",
+  "setup_account.py",
   "start-root.ps1",
   "test_act.py",
   "test_app_updates.py",
@@ -56,6 +58,7 @@
   "test_provider_selection.py",
   "test_removal.py",
   "test_root_health.py",
+  "test_setup_account.py",
   "test_startup.ps1",
   "test_station_features.py",
   "test_ui.js",

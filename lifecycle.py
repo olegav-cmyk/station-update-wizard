@@ -9,7 +9,8 @@ def idle(state):
     if any(s.get('status') in ['applying','configured','restore_required'] for s in state.get('router_dns',{}).values()):raise RestartError('Сначала верните DNS колонки с ПК на роутер в карточке Root.')
     if any(s.get('phase') not in ['prepared','stopped'] for s in state.get('root_sessions',{}).values()):raise RestartError('Работает Root-стенд. Сначала завершите или остановите его.')
     if any(s.get('status') in ['waiting_login','exchanging','authorized'] for s in state.get('provider_sessions',{}).values()):raise RestartError('Не завершён вход в аккаунт. Перезапуск отложен.')
-    if any(s.get('status') in ['sending','waiting'] for s in state.get('wifi_sessions',{}).values()):raise RestartError('Выполняется настройка Wi-Fi. Перезапуск отложен.')
+    if state.get('wifi_account',{}).get('status') in ['starting','waiting_login']:raise RestartError('Не завершён вход в Яндекс для настройки Wi-Fi.')
+    if any(s.get('status') in ['sending','waiting','verifying_account'] for s in state.get('wifi_sessions',{}).values()):raise RestartError('Выполняется настройка Wi-Fi. Перезапуск отложен.')
 
 def endpoint(instance):
     url=urllib.parse.urlsplit(instance.get('url',''));tokens=urllib.parse.parse_qs(url.query).get('token',[])
