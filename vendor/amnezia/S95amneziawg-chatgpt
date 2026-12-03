@@ -1,0 +1,31 @@
+#!/bin/sh
+# AmneziaWG userspace proxy; only OpenAI uses VPN, no global routing changes.
+set -eu
+DIR=/data/opt/amneziawg
+if [ -f "$DIR/disabled-by-owner" ]; then
+ case "${1:-start}" in start) exit 0;; restart) "$0" stop; exit 0;; esac
+fi
+DB=$DIR/amneziawg-chatgpt-proxy
+PID=$DIR/proxy.pid
+running() {
+ [ -s "$PID" ] || return 1
+ read pid < "$PID"
+ case "$pid" in ''|*[!0-9]*) return 1;; esac
+ [ "$(readlink /proc/$pid/exe 2>/dev/null)" = "$(readlink -f "$DB")" ] && kill -0 "$pid" 2>/dev/null
+}
+case "${1:-start}" in
+ start)
+  running && exit 0
+  [ -x "$DB" ] && [ -s "$DIR/proxy-config.json" ]
+  export SSL_CERT_FILE=/system/vendor/quasar/ca-certificates.crt GOMAXPROCS=1 GOMEMLIMIT=32MiB
+  nohup "$DB" -config "$DIR/proxy-config.json" >>"$DIR/service.log" 2>&1 </dev/null &
+  echo "$!" > "$PID"
+  sleep 1
+  running
+  ;;
+ stop)
+  if running; then kill "$pid"; fi
+  ;;
+ restart) "$0" stop; sleep 1; "$0" start;;
+ *) exit 1;;
+esac

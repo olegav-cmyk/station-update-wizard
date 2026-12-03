@@ -1,0 +1,180 @@
+"""Model-specific, opt-in root flow. Never reset or flash on discovery."""
+import base64,hashlib,json,os,re,shlex,shutil,subprocess,sys,time,urllib.request,uuid,zipfile,zlib
+from pathlib import Path
+import paramiko
+from Crypto.PublicKey import RSA
+from core import ADB,Q,WizardError,require,save,sha,validate_host,disable_launch,verify_package
+
+PACKAGE=Path(__file__).resolve().parent;ASSETS=PACKAGE/'vendor/root';CATALOG=json.loads((ASSETS/'manifest.json').read_text(encoding='utf-8'))
+
+def extract_checked(archive,dest):
+    require(sha(archive)==CATALOG['lite_kit_sha256'],'Исходники Root-стенда не совпали с закреплённой ревизией.')
+    dest.mkdir(parents=True,exist_ok=True)
+    with zipfile.ZipFile(archive) as z:
+        for item in z.infolist():
+            if item.is_dir():continue
+            parts=Path(item.filename).parts;require(len(parts)>1 and '..' not in parts and not Path(item.filename).is_absolute(),'Неверный путь в исходном ZIP.')
+            target=(dest/Path(*parts[1:])).resolve();require(target.is_relative_to(dest.resolve()),'Путь выходит из каталога стенда.')
+            target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(z.read(item))
+
+class RootManager:
+    def __init__(self,app):
+        self.app=app;self.sessions={}
+        for path in sorted((app.private/'root').glob('*/session.json')):
+            try:
+                s=json.loads(path.read_text(encoding='utf-8'));state=path.parent/'observed.json'
+                if state.exists() and json.loads(state.read_text(encoding='utf-8')).get('listening'):s['phase']='running'
+                self.sessions[s['host']]=s
+            except (ValueError,KeyError):continue
+    def public(self):
+        result={}
+        for host,s in self.sessions.items():
+            item={k:v for k,v in s.items() if k in ['phase','message','platform','version','lan_ip','session_id','approved_factory']}
+            state=Path(s['directory'])/'observed.json'
+            if state.exists():
+                try:
+                    observed=json.loads(state.read_text(encoding='utf-8'));item.update(observed)
+                    if observed.get('listening') is False and s.get('phase')=='running':s['phase']='stopped';item['phase']='stopped'
+                    if s.get('approved_factory') and observed.get('listening') and not observed.get('streaming'):item['message']='Передача проверенного образа разрешена. Дождитесь загрузки новой системы и затем закрепите SSH.'
+                except ValueError:pass
+            result[host]=item
+        return result
+    def prepare(self,host,platform,device_id,lan_ip):
+        validate_host(host);validate_host(lan_ip);require(platform in CATALOG['models'],'Root этой модели не реализован.')
+        # Preparing files/observation before a physical reset never authorizes flashing.
+        detected=self.app.coordinator.devices.get(host,{}).get('platform')
+        model_id=self.app.coordinator.profiles.get(host,{}).get('model_id') or self.app.coordinator.devices.get(host,{}).get('model_id')
+        if detected:require(detected==platform,'Выбранная платформа не совпала с обнаруженной моделью.')
+        else:require(model_id in (['YNDX-00020','YNDX-00021'] if platform=='yandexmini_2' else ['YNDX-00051']),'Сначала укажите точную поддерживаемую модель в подключении и сохраните её.')
+        require(re.fullmatch(r'[A-Za-z0-9_-]{4,80}',device_id),'Для Root нужен настоящий device_id из обнаружения или маркировки устройства.')
+        require(not any(s.get('listening') or s.get('streaming') or s.get('phase')=='running' for s in self.public().values()),'Сначала дождитесь остановки другого Root-стенда.')
+        folder=self.app.private/'root'/uuid.uuid4().hex;folder.mkdir(parents=True);kit=folder/'kit';archive=folder/'lite-kit.zip'
+        self.app.event('root',{'host':host,'message':'Подготовка закреплённых исходников Root'})
+        with urllib.request.urlopen(CATALOG['lite_kit_url'],timeout=40) as r:archive.write_bytes(r.read(5*1024*1024))
+        extract_checked(archive,kit);model=CATALOG['models'][platform];fw=kit/'firmware'/platform/(model['version']+'.zip');fw.parent.mkdir(parents=True,exist_ok=True)
+        helper=folder/'lite-kit-oauth.py'
+        with urllib.request.urlopen(CATALOG['oauth_url'],timeout=30) as r:helper.write_bytes(r.read(128*1024))
+        require(sha(helper)==CATALOG['oauth_sha256'],'OAuth-посредник не совпал с закреплённой версией.')
+        url='http://144.76.194.29:62891/'+platform+'/'+model['version']+'/update.zip';part=fw.with_suffix('.part');received=0
+        try:
+            with urllib.request.urlopen(url,timeout=90) as r,part.open('wb') as out:
+                while chunk:=r.read(512*1024):
+                    received+=len(chunk);require(received<=model['bytes'],'Образ Root больше ожидаемого размера.');out.write(chunk);self.app.event('download',{'received':received,'total':model['bytes'],'host':host})
+            require(received==model['bytes'] and sha(part)==model['sha256'],'Размер или SHA-256 образа Root не совпал. Запись заблокирована.')
+            verify_package(part,platform)
+            os.replace(part,fw)
+        finally:
+            if part.exists():part.unlink()
+        crc=0
+        with fw.open('rb') as f:
+            while chunk:=f.read(1024*1024):crc=zlib.crc32(chunk,crc)
+        save(fw.parent/'manifest.json',{'platform':platform,'version':model['version'],'filename':fw.name,'size':model['bytes'],'sha256':model['sha256'],'crc32':crc&0xffffffff})
+        session={'session_id':folder.name,'host':host,'station_ip':host,'device_id':device_id,'platform':platform,'version':model['version'],'lan_ip':lan_ip,'directory':str(folder),'kit':str(kit),'phase':'prepared','message':'Образ проверен. Перед запуском закрепите IP колонки и направьте её DNS на LAN-адрес этого ПК.','approved_factory':''}
+        save(folder/'session.json',session);self.sessions[host]=session
+    def start(self,host):
+        s=self.sessions[host];require(s['phase']=='prepared','Сначала подготовьте образ Root.');require(os.name=='nt','Root-стенд этой версии запускается из Windows.')
+        # Fixed helper and a private JSON path; no credentials are put on the command line.
+        ps=PACKAGE/'start-root.ps1';args=['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(ps),'-Python',sys.executable,'-Session',str(Path(s['directory'])/'session.json')]
+        r=subprocess.run(args,capture_output=True,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW);require(r.returncode==0,'Root-стенд не запущен. Проверьте запрос UAC и свободные порты 53/80/443.')
+        for _ in range(40):
+            state=Path(s['directory'])/'observed.json'
+            if state.exists():
+                observed=json.loads(state.read_text(encoding='utf-8'))
+                require(not observed.get('error_type'),'Root-стенд остановился: '+str(observed.get('error_type')))
+                if observed.get('listening'):break
+            time.sleep(.5)
+        else:raise WizardError('Не подтверждён запуск Root-стенда. Проверьте UAC и порты 53/80/443.')
+        s.update(phase='running',message='Стенд в режиме наблюдения. Выполните модельный сброс и настройте Wi-Fi в «Доме с Алисой». Прошивка пока не разрешена.')
+        save(Path(s['directory'])/'session.json',s)
+    def approve(self,host,factory,confirmation,ack):
+        s=self.sessions[host];require(s['phase']=='running','Root-стенд не запущен.');observed=json.loads((Path(s['directory'])/'observed.json').read_text(encoding='utf-8'))
+        require(ack is True and confirmation==s['version'],'Подтвердите последствия сброса и полную версию образа.')
+        require(factory==observed.get('factory') and observed.get('device_id')==s['device_id'] and observed.get('platform')==s['platform'],'Нет подтверждённого запроса выбранной колонки.')
+        require(factory in CATALOG['models'][s['platform']]['known_factory'],'Эта заводская версия не проверена. Автоматическая запись запрещена.')
+        s['approved_factory']=factory;save(Path(s['directory'])/'session.json',s);s['message']='Разрешена передача проверенного образа только выбранной колонке. Не выключайте питание.'
+    def stop(self,host):
+        s=self.sessions[host];observed=self.public().get(host,{})
+        require(not observed.get('streaming'),'Передача прошивки идёт: остановка стенда сейчас запрещена.')
+        s.update(phase='stopped',approved_factory='',message='Стенд остановлен. Верните штатный DNS колонки на роутере.');save(Path(s['directory'])/'session.json',s);(Path(s['directory'])/'stop.request').touch()
+    def finish(self,host):
+        app=self.app;s=self.sessions.get(host);adb=ADB(app.settings['adb'],host);adb.connect();cmd=adb.shell('cat /proc/cmdline').decode();m=re.search(r'(?:^|\s)androidboot\.deviceid=([A-Za-z0-9_-]+)',cmd);require(m is not None,'Не прочитан ID колонки.')
+        if s:require(m[1]==s['device_id'],'ADB принадлежит другой колонке.')
+        expected=app.coordinator.profiles.get(host,{}).get('device_id')
+        if expected:require(m[1]==expected,'IP принадлежит другой Станции; установка SSH остановлена.')
+        fw=adb.shell('cat '+Q+'/version_full').decode().strip();compat=adb.shell('cat /proc/device-tree/compatible').decode(errors='replace')
+        platform='yandexmini_2' if ('mini2' in compat or 'mini-2' in compat) else 'yandexmidi' if 'station-midi' in compat and 'cucumber' not in compat else ''
+        from applications import expert
+        require(platform in CATALOG['models'] and fw in expert.SUPPORTED_FW,'Модель или прошивка не поддержана для закрепления Root.')
+        require(adb.shell('uname -m').strip()==b'aarch64','Инструменты SSH предназначены только для ARM64.')
+        require(adb.shell('fw_printenv -n boot_to_recovery').strip()==b'0','Recovery ещё не завершился.')
+        folder=app.private/'root-backups'/uuid.uuid4().hex;folder.mkdir(parents=True);native=folder/'native';native.mkdir()
+        for name,remote in {'launch.json':Q+'/launch.json','device_ota_update.sh':Q+'/device_ota_update.sh','ota_script.pub':Q+'/ota_script.pub','apply_packed_ota':'/usr/bin/apply_packed_ota','version_full':Q+'/version_full'}.items():
+            data=adb.shell('cat '+remote);require(data,'Не прочитаны оригиналы системы.');(native/name).write_bytes(data)
+        current_launch=(native/'launch.json').read_bytes()
+        if b'fw_setenv boot_to_recovery 1' not in (native/'apply_packed_ota').read_bytes():
+            # Repair an existing root only using its own version-bound original bundle.
+            source='/data/opt/ota-native-current';require(adb.shell('cat '+source+'/version_full').decode().strip()==fw,'Для восстановления SSH нужен комплект собственных оригиналов текущей версии в /data/opt/ota-native-current.')
+            for name in ['launch.json','device_ota_update.sh','ota_script.pub','apply_packed_ota']:
+                data=adb.shell('cat '+source+'/'+name);require(data,'Не прочитан комплект оригиналов.');(native/name).write_bytes(data)
+        require(b'fw_setenv boot_to_recovery 1' in (native/'apply_packed_ota').read_bytes(),'Не подтверждён оригинальный applier текущей версии.')
+        old_hook=adb.shell('if test -f /etc/init.d/S99zdropbear; then cat /etc/init.d/S99zdropbear; fi')
+        require(not old_hook or b'/data/opt/bin/dropbear' in old_hook,'Обнаружен другой вариант SSH. Автоматическая замена его автозапуска запрещена.')
+        config=app.configuration.data['default_ssh'];key=Path(os.path.expandvars(os.path.expanduser(str(config.get('key') or app.private/'station-client-key'))))
+        if not key.is_file():
+            key=app.private/'station-client-key';paramiko.RSAKey.generate(3072).write_private_key_file(str(key));config['key']=str(key)
+        # PKey.public_blob can be absent for OpenSSH private keys; derive the public part directly.
+        public_file=Path(str(key)+'.pub')
+        if public_file.exists():
+            public_line=public_file.read_text(encoding='utf-8').strip();require(bool(re.fullmatch(r'(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+) [A-Za-z0-9+/=]+(?: .*)?',public_line)),'Некорректный открытый SSH-ключ.')
+        else:
+            pkey=paramiko.PKey.from_path(key);public_line=pkey.get_name()+' '+pkey.get_base64()+' station-wizard'
+        (folder/'authorized_keys').write_text(public_line+'\n',encoding='utf-8')
+        (folder/'launch.disabled.json').write_bytes(disable_launch(current_launch));(folder/'ota.stub.sh').write_bytes(b'#!/bin/sh\nexit 1\n');(folder/'ota.blocked.pub').write_bytes(RSA.generate(2048).public_key().export_key())
+        stage='/data/opt/wizard-root-'+folder.name;adb.shell('umask 077; mkdir -p '+stage)
+        for name,digest in CATALOG['assets_sha256'].items():require(sha(ASSETS/name)==digest,'Повреждён файл Root: '+name)
+        for name in ['dropbear','dropbearkey','S99zdropbear.fixed']:adb.put(ASSETS/name,stage+'/'+name)
+        for name in ['authorized_keys','launch.disabled.json','ota.stub.sh','ota.blocked.pub']:adb.put(folder/name,stage+'/'+name)
+        for name in ['launch.json','device_ota_update.sh','ota_script.pub','apply_packed_ota','version_full']:adb.put(native/name,stage+'/native-'+name)
+        script=f'''set -eu
+test "$(id -u)" = 0
+test "$(fw_printenv -n boot_to_recovery)" = 0
+trap 'sync; mount -o remount,ro / || true' EXIT
+mkdir -p /data/quasar /data/opt/bin /data/opt/etc/dropbear /data/opt/ota-native-current
+for p in /data/quasar/activate_adb_quasmodrom /data/quasar/activate_network_adb; do test -f "$p" || touch "$p"; chattr +i "$p"; done
+for f in launch.json device_ota_update.sh ota_script.pub apply_packed_ota version_full; do cp {stage}/native-$f /data/opt/ota-native-current/$f; done
+cp {stage}/dropbear /data/opt/bin/dropbear
+cp {stage}/dropbearkey /data/opt/bin/dropbearkey
+chmod 755 /data/opt/bin/dropbear /data/opt/bin/dropbearkey
+if test ! -s /data/opt/etc/dropbear/hk_ed25519; then /data/opt/bin/dropbearkey -t ed25519 -f /data/opt/etc/dropbear/hk_ed25519; fi
+mount -o remount,rw /
+mkdir -p /root/.ssh
+chmod 700 /root/.ssh
+cat {stage}/authorized_keys >> /root/.ssh/authorized_keys
+chmod 600 /root/.ssh/authorized_keys
+cp {stage}/S99zdropbear.fixed /etc/init.d/S99zdropbear
+chmod 755 /etc/init.d/S99zdropbear
+cp {stage}/launch.disabled.json {Q}/launch.json
+cp {stage}/ota.blocked.pub {Q}/ota_script.pub
+cp {stage}/ota.stub.sh {Q}/device_ota_update.sh
+cp {stage}/ota.stub.sh /usr/bin/apply_packed_ota
+chmod 755 {Q}/device_ota_update.sh /usr/bin/apply_packed_ota
+sync
+mount -o remount,ro / || true
+echo ROOT_WRITTEN
+'''
+        (folder/'setup.sh').write_text(script,encoding='utf-8',newline='\n');adb.put(folder/'setup.sh',stage+'/setup.sh');require(b'ROOT_WRITTEN' in adb.shell('sh '+stage+'/setup.sh',timeout=90),'Закрепление Root не подтверждено; сохранена резервная копия.')
+        public=adb.shell('/data/opt/bin/dropbearkey -y -f /data/opt/etc/dropbear/hk_ed25519').decode();line=next((l for l in public.splitlines() if l.startswith('ssh-ed25519 ')),'');require(line,'Не прочитан открытый SSH-ключ колонки.')
+        alias='station-'+m[1];known=app.private/'station-known_hosts';hostkeys=paramiko.HostKeys(str(known)) if known.exists() else paramiko.HostKeys();hostkey=paramiko.Ed25519Key(data=base64.b64decode(line.split()[1]));hostkeys.add(alias,'ssh-ed25519',hostkey);hostkeys.save(str(known))
+        profile=app.coordinator.profiles.get(host) or app.configuration.suggest(host);profile.update(device_id=m[1],key=str(key),known_hosts=str(known),alias=alias,port=2222,username='root');app.coordinator.profile(profile)
+        adb.shell('sync; reboot',timeout=15)
+        from core import Device
+        time.sleep(10)
+        for _ in range(35):
+            try:
+                with Device(profile) as d:
+                    require(d.run('id -u').strip()==b'0' and b'ubi0:rootfs / ubifs ro,' in d.read('/proc/mounts'),'Root/RO не подтверждены.')
+                    require(b'--updatesd' not in d.read(Q+'/launch.json'),'OTA осталось включённым.')
+                    if s:self.stop(host)
+                    app.event('root',{'host':host,'message':'Root, SSH по ключу и блокировка OTA проверены после перезагрузки. Верните обычный DNS.'});return
+            except Exception:time.sleep(3)
+        raise WizardError('Не подтверждён SSH после перезагрузки. Root ADB и резервные копии оставлены для восстановления.')

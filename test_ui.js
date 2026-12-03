@@ -1,0 +1,54 @@
+// Card status regression checks without network calls or device operations.
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+let uiChecks=0;for(const method of ['equal','match','doesNotMatch']){const original=assert[method];assert[method]=(...args)=>{uiChecks++;return original(...args)}}
+class Node {
+ constructor(tag){this.tagName=tag;this.children=[];this.attributes={};this.dataset={};this.hidden=false;this.open=false;this.textContent=''}
+ append(...nodes){this.children.push(...nodes)}
+ prepend(...nodes){this.children.unshift(...nodes)}
+ replaceChildren(...nodes){this.children=nodes}
+ setAttribute(key,value){this.attributes[key]=value}
+ showModal(){this.open=true}
+ close(){this.open=false}
+ querySelector(tag){for(const n of this.children){if(n.tagName===tag)return n;const found=n.querySelector?.(tag);if(found)return found}return null}
+ querySelectorAll(selector){const result=[];for(const n of this.children){if(selector==='input:checked'&&n.tagName==='input'&&n.checked)result.push(n);if(n.querySelectorAll)result.push(...n.querySelectorAll(selector))}return result}
+ get text(){return this.textContent+this.children.map(n=>n.text??n).join(' ')}
+}
+const nodes=new Map();const document={createElement:tag=>new Node(tag),getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Node('div'));return nodes.get(id)}};
+const context=vm.createContext({window:{WIZARD_TOKEN:'fixture'},document,console,Date,Map,Number,JSON,Error,fetch:async()=>{throw Error('offline')}});
+const source=fs.readFileSync(__dirname+'/web/assets/app.js','utf8').split("document.querySelectorAll('[data-close]')")[0];
+vm.runInContext(source,context);
+const run=code=>vm.runInContext(code,context),box=document.getElementById('station-activity');
+run("selectedHost='192.168.1.20';state={busy:true,operation_host:selectedHost,station_operations:{[selectedHost]:{status:'running',progress:{kind:'download',received:25,total:100},steps:[]}}};renderActivity()");
+assert.match(box.text,/25%/);assert.equal(box.querySelector('progress').value,25);assert.equal(box.hidden,false);
+run("state.busy=false;state.station_operations[selectedHost]={status:'error',error:'OTA originals missing',message:'Failed',steps:[{time:1,message:'Backup checked'}]};renderActivity()");
+assert.match(box.text,/OTA originals missing/);assert.equal(box.querySelector('progress'),null);assert.equal(box.querySelector('p').attributes.role,'alert');
+run("state.busy=true;state.operation='station-open';renderActivity()");assert.match(box.text,/OTA originals missing/);
+box.querySelector('details').open=true;run("state.station_operations[selectedHost].updated=2;renderActivity()");assert.equal(box.querySelector('details').open,true);
+run("selectedHost='192.168.1.21';renderActivity()");assert.equal(box.hidden,true);assert.doesNotMatch(box.text,/OTA originals missing/);
+run("selectedHost='192.168.1.20';connectionError='Connection lost';renderActivity()");assert.match(box.text,/Connection lost/);
+run("connectionError='';state.busy=false;state.station_operations[selectedHost]={status:'complete',message:'Update complete',progress:{},steps:[]};renderActivity()");assert.match(box.text,/Update complete/);assert.match(box.className,/activity-success/);
+run("openRemoval('chatgpt')");assert.equal(document.getElementById('remove-dialog').open,true);assert.match(document.getElementById('remove-description').text,/Общий Bridge/);assert.equal(run('removalTarget.application'),'chatgpt');
+run("selectedHost='192.168.1.21'");assert.equal(run('removalTarget.host'),'192.168.1.20');document.getElementById('remove-dialog').close();run("selectedHost='192.168.1.20'");
+run("openCleanup({host:selectedHost,name:'Fixture',free_bytes:1048576,cleanup:{id:'plan',files:[{path:'/data/opt/quasar-bridge/service.log.1',category:'Log',bytes:1048576}]}})");assert.equal(document.getElementById('cleanup-dialog').open,true);assert.match(document.getElementById('cleanup-total').textContent,/1\.0 МиБ/);
+document.getElementById('cleanup-files').querySelector('input').checked=false;run('cleanupTotal()');assert.equal(document.getElementById('cleanup-submit').disabled,true);
+run("selectedHost='192.168.1.21'");assert.equal(run('cleanupTarget.host'),'192.168.1.20');document.getElementById('cleanup-dialog').close();run("selectedHost='192.168.1.20'");
+
+// Render a fully installed station and verify the actual card controls.
+const fields=['name','host','port','username','key','known_hosts','alias','device_id','model_id'];document.getElementById('profile-form').elements=Object.fromEntries(fields.map(k=>[k,{value:''}]));
+run("state={busy:false,devices:[{host:selectedHost,name:'Fixture',root:true,ssh_connected:true,platform:'yandexmini_2',model_id:'YNDX-00021',device_id:'FIXTURE123',bridge:'0.8.2',act_supported:false,programs:[{id:'chatgpt',installed:true,authorized:true},{id:'expert',installed:true,authorized:true}],additional_programs:[{id:'amnezia',name:'AmneziaWG'}]}],jobs:[],progress:{}};renderStation()");
+for(const id of ['chatgpt-actions','expert-actions','amnezia-actions','bridge-actions','ssh-actions']){const node=document.getElementById(id);assert.match(node.text,/Обновить/);assert.equal(node.children.filter(n=>n.tagName==='button'&&n.text==='Обновить').length+(node.children.find(n=>n.tagName==='div')?.children.filter(n=>n.tagName==='button'&&n.text==='Обновить').length||0),1)}
+assert.doesNotMatch(document.getElementById('expert-mode-actions').text,/Установить поддержку|Обновить/);assert.equal(document.getElementById('expert-mode-actions').querySelector('button').disabled,true);
+assert.equal(document.getElementById('root-details').hidden,false);assert.match(document.getElementById('root-actions').text,/Подготовить образ/);
+run("state.wifi_sessions={[selectedHost]:{status:'already_connected',message:'Actual identity verified'}};renderWifi(device())");assert.match(document.getElementById('wifi-status').text,/Actual identity verified/);assert.match(document.getElementById('wifi-status').className,/success/);
+run("state.wifi_sessions[selectedHost]={status:'not_found',message:'Not verified'};renderWifi(device())");assert.doesNotMatch(document.getElementById('wifi-status').className,/success/);
+// An absent application has Install, including the newly added assistants.
+run("state.devices[0].programs=[];state.devices[0].additional_programs=[];state.devices[0].bridge='';state.devices[0].ssh_installed=false;dialogHash='';renderStation()");
+for(const id of ['chatgpt-actions','expert-actions','amnezia-actions','bridge-actions','ssh-actions','deepseek-actions','gemini-actions']){assert.match(document.getElementById(id).text,/Установить/);assert.doesNotMatch(document.getElementById(id).text,/Обновить/)}
+run("state.devices[0].programs=[{id:'deepseek',installed:true,authorized:true},{id:'gemini',installed:true,authorized:true}];renderAPIProviders(device())");
+for(const id of ['deepseek-actions','gemini-actions'])assert.match(document.getElementById(id).text,/Обновить/);
+run("openAPIInstall('deepseek')");assert.equal(document.getElementById('api-install-dialog').open,true);assert.equal(run('installTarget.application'),'deepseek');
+run("selectedHost='192.168.1.21'");assert.equal(run('installTarget.host'),'192.168.1.20');run("selectedHost='192.168.1.20'");
+run("document.getElementById('api-auth-mode').value='account';apiAuthFields()");assert.equal(document.getElementById('api-key-label').hidden,true);assert.equal(document.getElementById('api-key').required,false);
+run("state.bridge_build={phase:'compiled',latest_tag:'v0.8.2',candidate_id:'fixture'};renderBuilder(device())");assert.match(document.getElementById('bridge-build-actions').text,/Проверить на станции и установить/);
+assert.doesNotMatch(fs.readFileSync(__dirname+'/web/index.html','utf8'),/Claude/);
+(async()=>{run("document.getElementById('station-dialog').open=true");await run("action('update-station',{host:selectedHost})");assert.match(box.text,/offline/);context.fetch=async()=>({ok:true,json:async()=>({version:'0.5.0'})});await run('poll()');assert.match(document.getElementById('status').textContent,/Ctrl.C/);assert.equal(await run("action('install-application',{host:selectedHost,application:'deepseek'})"),false);console.log(uiChecks+' UI assertions passed')})().catch(error=>{console.error(error);process.exitCode=1});

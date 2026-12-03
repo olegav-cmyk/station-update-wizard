@@ -1,0 +1,29 @@
+{
+  "lite_kit_url": "https://codeload.github.com/krevetkqqq/lite-kit/zip/65ae15297e393e45e98137433f2984883d6bcb84",
+  "lite_kit_sha256": "7ce929daa36a658f5f72613762876a1913f47a2f914e08614e68a22e49ae1db9",
+  "assets_sha256": {
+    "dropbear": "374be9f85dabfab4d1f649d553f45e6238973e272b447fd2d81c2ab24a654db2",
+    "dropbearkey": "86dee7ca66376f9ff463dd3d455e8f248239becdeb46ea8f71886ef1eaa4d3e7",
+    "S99zdropbear.fixed": "3f914694fa3cdbb8c32e0d774d81e0bfa8bc8b418eee1cf0ea55d3c9cada2083"
+  },
+  "models": {
+    "yandexmini_2": {
+      "version": "0.369.1.46.4778262943.20261013.299",
+      "bytes": 67796480,
+      "sha256": "192aa9842c77257c4955c9a02cea837f91217d25206d2368815700280ab3c8c3",
+      "known_factory": [
+        "0.18.1.11.1372355372.20220711.factory-4"
+      ]
+    },
+    "yandexmidi": {
+      "version": "0.369.1.46.4793639783.20261020.295",
+      "bytes": 87623680,
+      "sha256": "f5bdc22b0a8547fe2dea6158d5f4aec248c018a0572715d6f9fbff6fa5dd4887",
+      "known_factory": [
+        "0.10.1.7.1662768509.20230310.factory-6.factory"
+      ]
+    }
+  },
+  "oauth_url": "https://raw.githubusercontent.com/Marker284/yandex-station-extended/1882bfd833f70feff36238feba7c86e0689af0b3/contrib/lite-kit-oauth.py",
+  "oauth_sha256": "e275cbf572345360425296ec6fe5db60b2534a565a4e7531c406535e0633d172"
+}

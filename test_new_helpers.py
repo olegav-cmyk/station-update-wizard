@@ -1,0 +1,112 @@
+import base64,copy,hashlib,http.client,json,tempfile,unittest,urllib.parse,urllib.request,zipfile
+from pathlib import Path
+from unittest.mock import Mock,patch
+import api_install as api,provider_accounts as accounts,bridge_build as builds,amnezia_install as vpn
+from core import WizardError,save,sha,Coordinator
+
+class APIConfigurationTests(unittest.TestCase):
+    def test_existing_voice_connection_never_reboots(self):
+        app=Mock();app.coordinator.profiles={'192.168.1.20':{}}
+        with patch.object(api,'Device') as device,patch('applications.activate_voice') as activate:
+            device.return_value.__enter__.return_value.read.return_value=b'{"aliced":{"uniProxyUrl":"ws://127.0.0.1:8443/uni.ws"}}'
+            api.ensure_voice(app,'192.168.1.20',Path('fixture'));activate.assert_not_called()
+    def test_first_provider_installs_voice_connection(self):
+        app=Mock();app.coordinator.profiles={'192.168.1.20':{}}
+        with patch.object(api,'Device') as device,patch('applications.activate_voice') as activate:
+            device.return_value.__enter__.return_value.read.return_value=b'{"aliced":{"uniProxyUrl":"native-cloud"}}'
+            api.ensure_voice(app,'192.168.1.20',Path('fixture'));activate.assert_called_once_with(app,'192.168.1.20',Path('fixture'))
+    def test_ota_verifies_only_selected_new_providers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app=Coordinator(directory);device=Mock();channels=[]
+            def channel(*args,**kwargs):
+                c=Mock();body=json.dumps({'answer':'4','route':'llm'}).encode();c.recv.side_effect=[b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: '+str(len(body)).encode()+b'\r\nConnection: close\r\n\r\n'+body,b''];channels.append(c);return c
+            device.client.get_transport.return_value.open_channel.side_effect=channel
+            checks=app.verify_services(device,['deepseek','gemini'])
+            self.assertEqual([c['provider'] for c in checks],['deepseek','gemini']);self.assertEqual(len(channels),2)
+    def test_each_provider_keeps_other_helpers_routes_and_settings(self):
+        original={'llm_model':'fixture-chat','routing':{'default_route':'yandex','rules':[{'name':'ask_chat'},{'name':'ask_expert'},{'name':'custom'}]},'custom':42}
+        auth={'gemini':{'api_key':'other-secret'}};before=copy.deepcopy(original)
+        cfg,env,creds=api.configure(original,'QUASAR_EXPERT_MODE=act\nOTHER=keep\n',auth,'deepseek','fixture-key-123456','fixture-model')
+        self.assertEqual(original,before);self.assertEqual(auth,{'gemini':{'api_key':'other-secret'}})
+        self.assertEqual(cfg['routing']['rules'][1:],original['routing']['rules']);self.assertEqual(cfg['llm_model'],'fixture-chat');self.assertIn('QUASAR_EXPERT_MODE=act',env)
+        self.assertEqual(creds['gemini'],auth['gemini']);self.assertNotIn('fixture-key',str(cfg)+env)
+        self.assertTrue(cfg['local_progress']['enabled']);self.assertTrue(cfg['listen_after_reply'])
+    def test_account_mode_excludes_api_key(self):
+        _,_,creds=api.configure({},'',{},'deepseek','unused-api-key','fixture',{'auth_mode':'account','account_token':'fixture-account-token','unexpected':'discard'})
+        self.assertEqual(creds['deepseek']['auth_mode'],'account');self.assertNotIn('api_key',creds['deepseek']);self.assertNotIn('unexpected',creds['deepseek'])
+    def test_invalid_config_is_rejected_without_remote_access(self):
+        with patch.object(api,'Device') as device:
+            for provider,key,model in [('claude','fixture-key-123456','model'),('deepseek','short','model'),('gemini','fixture-key-123456','model;reboot')]:
+                with self.assertRaises(WizardError):api.install(Mock(),'192.168.1.20',provider,key,model)
+            device.assert_not_called()
+
+class AccountTests(unittest.TestCase):
+    def test_callback_rejects_wrong_host_state_duplicate_and_replay(self):
+        with accounts.Callback('/oauth/callback') as callback:
+            def get(query,host=None):
+                conn=http.client.HTTPConnection('127.0.0.1',callback.server.server_port,timeout=3)
+                conn.request('GET','/oauth/callback?'+query,headers={'Host':host or callback.address});response=conn.getresponse();response.read();conn.close();return response.status
+            good=urllib.parse.urlencode({'state':callback.state,'code':'fixture-code'})
+            self.assertEqual(get(good,'evil.example'),400);self.assertIsNone(callback.code)
+            self.assertEqual(get('state=wrong&code=fixture'),400);self.assertIsNone(callback.code)
+            self.assertEqual(get(good+'&code=other'),400);self.assertIsNone(callback.code)
+            self.assertEqual(get(good),200);self.assertEqual(callback.code,'fixture-code');self.assertEqual(get(good),400)
+    def test_deepseek_pkce_flow_uses_official_origin_and_no_api_key(self):
+        app=Mock();app.providers.sessions={};seen={}
+        def ds(method,body):
+            if method=='auth_init':seen.update(body);return {'authorize_url':accounts.DEEPSEEK+'/dsh/authorize?fixture=1','authorize_id':'fixture','expires_in':60}
+            self.assertEqual(method,'auth_exchange');self.assertEqual(body['code'],'fixture-code')
+            self.assertEqual(base64.urlsafe_b64encode(hashlib.sha256(body['code_verifier'].encode()).digest()).rstrip(b'=').decode(),seen['code_challenge'])
+            return {'token':'fixture-account-token','authorized_url':accounts.DEEPSEEK+'/dsh/authorized'}
+        def browser(url):
+            callback=seen['redirect_uri']+'?'+urllib.parse.urlencode({'state':seen['state'],'code':'fixture-code'})
+            with urllib.request.urlopen(callback,timeout=3) as response:self.assertEqual(response.status,200)
+        with patch.object(accounts,'ds_request',side_effect=ds),patch.object(accounts.webbrowser,'open',side_effect=browser):result=accounts.authorize(app,'192.168.1.20','deepseek')
+        self.assertEqual(result,{'auth_mode':'account','account_token':'fixture-account-token'});self.assertNotIn('url',app.providers.sessions['192.168.1.20'])
+    def test_returned_login_url_is_origin_and_path_bound(self):
+        for url in ['https://evil.example/dsh/authorize','https://platform.deepseek.com/other','http://platform.deepseek.com/dsh/authorize','https://platform.deepseek.com/dsh/authorize#token']:
+            with self.assertRaises(WizardError):accounts.validate_browser_url(url,accounts.DEEPSEEK,'/dsh/authorize')
+    def test_google_never_silently_chooses_paid_tier(self):
+        with patch.object(accounts,'request',return_value={'allowedTiers':[{'id':'standard-tier'}]}) as request:
+            with self.assertRaises(WizardError):accounts.google_project('fixture-access',{})
+            self.assertEqual(request.call_count,1)
+    def test_google_free_onboarding_request_and_result(self):
+        with patch.object(accounts,'request',side_effect=[{'allowedTiers':[{'id':'free-tier'}]},{'done':True,'response':{'cloudaicompanionProject':{'id':'fixture-project'}}}]) as request:
+            self.assertEqual(accounts.google_project('fixture-access',{}),'fixture-project');body=request.call_args.args[1];self.assertEqual(body['tierId'],'free-tier');self.assertNotIn('cloudaicompanionProject',body)
+
+class BuildTests(unittest.TestCase):
+    def test_version_ignores_prerelease_formats(self):
+        self.assertGreater(builds.semver('v0.10.1'),builds.semver('0.8.2'))
+        for tag in ['latest','v0.9.0-beta','../../v1.0.0']:
+            with self.assertRaises(WizardError):builds.semver(tag)
+    def test_unsafe_source_zip_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            for member in ['root/../../outside','/absolute','root/C:drive','root/.git/config']:
+                info=zipfile.ZipInfo();info.filename=member
+                with zipfile.ZipFile(root/'bad.zip','w') as z:z.writestr(info,'fixture')
+                with self.subTest(member=member),self.assertRaises(WizardError):builds.extract_zip(root/'bad.zip',root/'out')
+    def test_selected_package_requires_device_and_exact_tested_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)/'bridge-builds';candidate='a'*32;pkg=root/candidate/'package';pkg.mkdir(parents=True);binary=pkg/'quasar-bridge-arm64';binary.write_bytes(b'fixture-binary')
+            save(pkg/'manifest.json',{'binary_sha256':sha(binary)});save(root/'active.json',{'fixture-device':candidate})
+            self.assertIsNone(builds.selected_package(directory,'fixture-device'))
+            proof=root/candidate/('tested-'+hashlib.sha256(b'fixture-device').hexdigest()[:16]+'.json');save(proof,{'device_id':'fixture-device','binary_sha256':sha(binary),'tests_passed':True})
+            self.assertEqual(builds.selected_package(directory,'fixture-device'),pkg);self.assertIsNone(builds.selected_package(directory,'other-device'))
+            binary.write_bytes(b'changed');self.assertIsNone(builds.selected_package(directory,'fixture-device'))
+
+class VPNInstallTests(unittest.TestCase):
+    def native(self):
+        key=base64.b64encode(bytes(range(1,33))).decode()
+        return '[Interface]\nPrivateKey='+key+'\nAddress=10.0.0.2/32\nDNS=1.1.1.1\nJc=3\n[Peer]\nPublicKey='+key+'\nEndpoint=vpn.example:1234\nAllowedIPs=0.0.0.0/0,::/0\n'
+    def test_native_config_preserves_keys_addresses_and_obfuscation(self):
+        cfg=vpn.parse_access(self.native());self.assertEqual(cfg['addresses'],['10.0.0.2']);self.assertIn('jc=3\n',cfg['uapi']);self.assertIn('private_key='+bytes(range(1,33)).hex(),cfg['uapi']);self.assertIn('allowed_ip=::/0',cfg['uapi'])
+    def test_invalid_config_never_installs_dependencies_or_connects(self):
+        with patch.object(vpn,'Device') as device,patch('applications.ensure_bridge') as bridge:
+            with self.assertRaises(WizardError):vpn.install(Mock(),'192.168.1.20',self.native()+'PostUp=echo bad\n')
+            device.assert_not_called();bridge.assert_not_called()
+    def test_proxy_bypass_values_are_shell_quoted(self):
+        env=vpn.proxy_env("NO_PROXY='$(touch /tmp/unwanted)'\nOTHER=keep\n")
+        self.assertIn("NO_PROXY='$(touch /tmp/unwanted),",env);self.assertIn('OTHER=keep',env)
+
+if __name__=='__main__':unittest.main()

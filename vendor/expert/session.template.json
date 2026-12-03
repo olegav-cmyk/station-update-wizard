@@ -1,0 +1,230 @@
+{
+  "sync": {
+    "event": {
+      "header": {
+        "namespace": "System",
+        "name": "SynchronizeState",
+        "seqNumber": 1,
+        "messageId": "__MESSAGE_ID__"
+      },
+      "payload": {
+        "auth_token": "__API_KEY__",
+        "uuid": "__UUID__",
+        "yandexuid": "__YANDEXUID__",
+        "vins": {
+          "application": {
+            "app_id": "ru.yandex.webstandalone.desktop",
+            "platform": "windows",
+            "device_id": "__UUID__"
+          }
+        },
+        "supported_features": [
+          "background_response_streaming_for_dialog_controls",
+          "background_response_streaming_in_read_dialog",
+          "background_response_streaming",
+          "supports_bso_answer",
+          "open_link",
+          "server_action",
+          "show_promo",
+          "reminders_and_todos",
+          "div2_cards",
+          "player_pause_directive",
+          "can_open_dialogs_in_tabs",
+          "supports_streaming_response",
+          "supports_rich_json_cards",
+          "builtin_reaction",
+          "open_link_by_button",
+          "supports_origin_in_separate_card",
+          "supports_new_sources_cards",
+          "supports_markdown_response",
+          "supported_save_chathistory",
+          "supported_load_chathistory",
+          "supports_unlimited_dialogs_creation",
+          "supports_multi_model_dialogs",
+          "print_text_in_message_view",
+          "show_loader_directive",
+          "supports_stringbody_in_div2_card",
+          "supports_default_dialog_as_dedicated",
+          "background_response_streaming_anon",
+          "whisper"
+        ],
+        "request": {
+          "experiments": [
+            "alice_state_get_user_limits",
+            "alice_state_get_b2b_user_limits",
+            "dont_skip_cancel_requests",
+            "enable_parallel_requests_to_chats",
+            "read_dialogs_for_unauthorized_users",
+            "mm_allow_anonymous_request",
+            "alice2_multi_dislike_reasons",
+            "enable_external_skills_for_webdesktop_and_webtouch",
+            "send_show_view_directive_on_supports_show_view_layer_content_interface",
+            "standalone_alice_2_0",
+            "mm_enable_protocol_scenario=WebAliceControls",
+            "exp_flag_chat_dialog_history",
+            "exp_flag_chat_dialog_history_main_context_save",
+            "div2cards_in_external_skills_for_web_standalone",
+            "enable_find_poi_standalone",
+            "use_server_pings",
+            "enable_onboarding_adaptive_size",
+            "standalone_show_fullscreen_image_gallery_directive",
+            "draw_picture_enable_controls",
+            "alice_has_borders_div_paddings",
+            "enable_new_colors_for_alice_chat",
+            "erase_serialized_response_from_json_deferred_alice_response",
+            "skills_standalone_use_div_render",
+            "standalone_skill_card_cloud_ui",
+            "agent_platform_exp_ai_incentives_acceptor_cashback_v1"
+          ]
+        },
+        "speechkitVersion": "4.16.7",
+        "icookie": "__ICOOKIE__",
+        "sae_cookie": "",
+        "yexp_cookie": "",
+        "client_analytics_info": {
+          "client_url": "https://alice.yandex.ru/"
+        }
+      }
+    }
+  },
+  "input": {
+    "event": {
+      "header": {
+        "namespace": "Vins",
+        "name": "TextInput",
+        "messageId": "__MESSAGE_ID__",
+        "seqNumber": 3
+      },
+      "payload": {
+        "application": {
+          "app_id": "ru.yandex.webstandalone.desktop",
+          "app_version": "unknown",
+          "platform": "windows",
+          "os_version": "mozilla/5.0 (windows nt 10.0; win64; x64) applewebkit/537.36 (khtml, like gecko) chrome/158.0.0.0 safari/537.36",
+          "uuid": "__UUID__",
+          "device_id": "__UUID__",
+          "lang": "ru-RU",
+          "client_time": "__CLIENT_TIME__",
+          "timezone": "Europe/Moscow",
+          "timestamp": "__TIMESTAMP__"
+        },
+        "header": {
+          "request_id": "__REQUEST_ID__",
+          "dialog_id": "__DIALOG_ID__",
+          "dialog_type": 2
+        },
+        "request": {
+          "event": {
+            "type": "text_input",
+            "text": "Контрольный запрос"
+          },
+          "voice_session": false,
+          "experiments": [
+            "alice_state_get_user_limits",
+            "alice_state_get_b2b_user_limits",
+            "dont_skip_cancel_requests",
+            "enable_parallel_requests_to_chats",
+            "read_dialogs_for_unauthorized_users",
+            "mm_allow_anonymous_request",
+            "alice2_multi_dislike_reasons",
+            "enable_external_skills_for_webdesktop_and_webtouch",
+            "send_show_view_directive_on_supports_show_view_layer_content_interface",
+            "standalone_alice_2_0",
+            "mm_enable_protocol_scenario=WebAliceControls",
+            "exp_flag_chat_dialog_history",
+            "exp_flag_chat_dialog_history_main_context_save",
+            "div2cards_in_external_skills_for_web_standalone",
+            "enable_find_poi_standalone",
+            "use_server_pings",
+            "enable_onboarding_adaptive_size",
+            "standalone_show_fullscreen_image_gallery_directive",
+            "draw_picture_enable_controls",
+            "alice_has_borders_div_paddings",
+            "enable_new_colors_for_alice_chat",
+            "erase_serialized_response_from_json_deferred_alice_response",
+            "skills_standalone_use_div_render",
+            "standalone_skill_card_cloud_ui",
+            "agent_platform_exp_ai_incentives_acceptor_cashback_v1"
+          ],
+          "uniproxy_options": {
+            "background_response_streaming_options": {
+              "request_with_shown_new_dialog": {}
+            }
+          },
+          "additional_options": {
+            "bass_options": {
+              "user_agent": "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+              "screen_scale_factor": 1.25
+            },
+            "origin_domain": "yandex.ru",
+            "supported_features": [
+              "background_response_streaming_for_dialog_controls",
+              "background_response_streaming_in_read_dialog",
+              "background_response_streaming",
+              "supports_bso_answer",
+              "open_link",
+              "server_action",
+              "show_promo",
+              "reminders_and_todos",
+              "div2_cards",
+              "player_pause_directive",
+              "can_open_dialogs_in_tabs",
+              "supports_streaming_response",
+              "supports_rich_json_cards",
+              "builtin_reaction",
+              "open_link_by_button",
+              "supports_origin_in_separate_card",
+              "supports_new_sources_cards",
+              "supports_markdown_response",
+              "supported_save_chathistory",
+              "supported_load_chathistory",
+              "supports_unlimited_dialogs_creation",
+              "supports_multi_model_dialogs",
+              "print_text_in_message_view",
+              "show_loader_directive",
+              "supports_stringbody_in_div2_card",
+              "supports_default_dialog_as_dedicated",
+              "background_response_streaming_anon",
+              "whisper"
+            ],
+            "unsupported_features": [],
+            "icookie": "__ICOOKIE__"
+          },
+          "environment_state": {
+            "endpoints": []
+          }
+        },
+        "format": "audio/ogg;codecs=opus",
+        "mime": "audio/webm;codecs=opus",
+        "topic": "desktopgeneral",
+        "punctuation": false,
+        "alice_2_settings": {
+          "preset": "agents_RnServiceAliceExpert",
+          "mode": "External"
+        }
+      }
+    }
+  },
+  "subscriptions": [
+    {
+      "event": {
+        "header": {
+          "namespace": "System",
+          "name": "ClientSubscriptionState",
+          "messageId": "__MESSAGE_ID__",
+          "seqNumber": 2
+        },
+        "payload": {
+          "subscriptions": [
+            {
+              "id": "__DIALOG_ID__",
+              "state": {
+                "full_content": {}
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

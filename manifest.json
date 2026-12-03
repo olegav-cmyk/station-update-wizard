@@ -1,0 +1,78 @@
+{
+  "version": "0.6.0",
+  "date": "2026-12-03",
+  "platforms": [
+    "yandexmini_2",
+    "yandexmidi"
+  ],
+  "entry": "run-wizard.cmd",
+  "python": "3.11+",
+  "tests_passed": 140,
+  "ui_status_regression_checks": 64,
+  "safe_cleanup_preview": true,
+  "safe_cleanup_hardware_delete_tested": false,
+  "application_removal": [
+    "amnezia",
+    "chatgpt",
+    "expert"
+  ],
+  "application_removal_hardware_tested": false,
+  "full_real_firmware_install_tested": false,
+  "public_key_sha256": {
+    "yandexmidi.pem": "24890c0c7c52c8a0eefd1affa1711f756152cd66989f1fa0e6dcdda80df92561",
+    "yandexmini_2.pem": "7f591c344bcdb4be8379d49793a7320cf3d35323cd717b1baeaecd38c7d2674b"
+  },
+  "native_ota_flow_verified_on_real_device": true,
+  "native_ota_verified_platforms": [
+    "yandexmini_2"
+  ],
+  "native_ota_verified_from": "0.376.1.28.4868566943.20261118.306",
+  "native_ota_verified_to": "0.377.1.17.4889504775.20261125.307",
+  "native_ota_start_and_error_handling_tested_with_mocks": true,
+  "configuration_schema": 1,
+  "station_cards": true,
+  "root_flow_hardware_tested": false,
+  "chatgpt_first_install_hardware_tested": false,
+  "expert_integration_first_install_hardware_tested": false,
+  "automatic_inventory_verified_on_real_devices": 4,
+  "act_support_revision": 1,
+  "act_voice_verified_model": "YNDX-00021",
+  "act_voice_continuation_owner_verified": true,
+  "expert_update_preserves_authorization": true,
+  "automatic_bridge_retirement": true,
+  "bridge_retirement_hardware_delete_tested": false,
+  "wifi_acoustic_pairing": true,
+  "wifi_target_identity_verification": true,
+  "wifi_factory_join_hardware_tested": false,
+  "application_updates": [
+    "bridge",
+    "chatgpt",
+    "expert",
+    "ssh",
+    "amnezia",
+    "deepseek",
+    "gemini"
+  ],
+  "support_application_replacement_hardware_tested": false,
+  "root_preparation_before_reset": true,
+  "application_installation": [
+    "bridge",
+    "chatgpt",
+    "expert",
+    "ssh",
+    "amnezia",
+    "deepseek",
+    "gemini"
+  ],
+  "api_providers_revision": 1,
+  "api_keys_real_service_verified": false,
+  "account_auth_real_service_verified": false,
+  "bridge_upstream_rebuild_verified": true,
+  "ui_check_unit": "assertions",
+  "provider_fixture_tests_arm64_passed": true,
+  "existing_providers_real_service_verified": [
+    "chatgpt",
+    "expert",
+    "act"
+  ]
+}

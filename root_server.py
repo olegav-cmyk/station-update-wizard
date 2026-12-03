@@ -1,0 +1,97 @@
+"""Elevated, target-restricted wrapper around a pinned third-party root server."""
+import argparse,importlib.util,json,os,re,socket,subprocess,sys,threading,time,urllib.parse
+from pathlib import Path
+from core import save,require,sha,validate_host
+from rooting import CATALOG,ASSETS
+
+def request_policy(session,client,path):
+    """Pure guard, also exercised without a station or privileged ports."""
+    parsed=urllib.parse.urlsplit(path);q=urllib.parse.parse_qs(parsed.query)
+    if client!=session['station_ip']:return 'deny'
+    if q.get('device_id') and q['device_id']!=[session['device_id']]:return 'deny'
+    if q.get('platform') and q['platform']!=[session['platform']]:return 'deny'
+    if 'check_updates' in parsed.path or 'allow_update' in parsed.path:
+        if q.get('device_id')!=[session['device_id']] or q.get('platform')!=[session['platform']]:return 'no-update'
+        version=q.get('version',[''])[0]
+        if version==session['version']:return 'no-update'
+        if not session.get('approved_factory') or version!=session['approved_factory']:return 'observe'
+        if version not in CATALOG['models'][session['platform']]['known_factory']:return 'no-update'
+    if 'get_sync_info' in parsed.path and q.get('device_id')!=[session['device_id']]:return 'deny'
+    if parsed.path.startswith('/ota/') and not session.get('approved_factory'):return 'deny'
+    return 'allow'
+
+def run(path):
+    path=Path(path);session=json.loads(path.read_text(encoding='utf-8'));validate_host(session['station_ip']);validate_host(session['lan_ip']);require(session['platform'] in CATALOG['models'],'Неизвестная модель Root.')
+    kit=Path(session['kit']);root=path.parent;lock=threading.RLock();state={'factory':'','streaming':False,'listening':False,'message':'Запуск стенда'}
+    def publish(**data):
+        with lock:state.update(data);save(root/'observed.json',state)
+    helper=root/'lite-kit-oauth.py';require(sha(helper)==CATALOG['oauth_sha256'],'Изменился OAuth-посредник.')
+    spec=importlib.util.spec_from_file_location('pinned_root_oauth',helper);oauth=importlib.util.module_from_spec(spec);spec.loader.exec_module(oauth)
+    os.environ['LOCAL_IP']=session['lan_ip'];os.environ['BUILTIN_DNS']='1';os.environ['SYNC_PROXY']='1'
+    module,source=oauth.load_kit(kit);oauth.install_oauth_proxy(module,session);Parent=module.EquasarHandler;active=0
+    class Guarded(Parent):
+        def handle_request(self):
+            try:current=json.loads(path.read_text(encoding='utf-8'))
+            except Exception:self._send_json(b'{"error":"configuration_unavailable"}',code=503);return
+            decision=request_policy(current,self.client_address[0],self.path)
+            if decision=='deny':self._send_json(b'{"error":"not_selected"}',code=403);return
+            q=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            if decision=='observe':
+                value=q.get('version',[''])[0]
+                if re.fullmatch(r'[A-Za-z0-9_.-]{5,150}',value):publish(factory=value,device_id=current['device_id'],platform=current['platform'],factory_supported=value in CATALOG['models'][current['platform']]['known_factory'],message='Обнаружен запрос выбранной колонки. Запись пока не разрешена.')
+                self._send_json(b'{"hasUpdate":false}');return
+            if decision=='no-update':self._send_json(b'{"hasUpdate":false}');return
+            super().handle_request()
+        def serve_ota(self,*args,**kwargs):
+            nonlocal active
+            current=json.loads(path.read_text(encoding='utf-8'))
+            with lock:
+                if (root/'stop.request').exists() or self.client_address[0]!=current['station_ip'] or not current.get('approved_factory'):self._send_json(b'{"error":"ota_not_authorized"}',code=403);return True
+                active+=1;publish(streaming=True,message='Колонка скачивает проверенный образ Root. Не выключайте питание.')
+            try:return super().serve_ota(*args,**kwargs)
+            finally:
+                with lock:active-=1;publish(streaming=active>0,message='Передача завершена или прервана клиентом. Дождитесь загрузки и проверьте Root ADB.')
+    module.EquasarHandler=Guarded
+    # The kit is dedicated to one session, containing only the pinned model image.
+    model=CATALOG['models'][session['platform']];fw=kit/'firmware'/session['platform']/(model['version']+'.zip')
+    require(fw.stat().st_size==model['bytes'] and sha(fw)==model['sha256'],'Образ Root изменился после проверки.')
+    rule='StationWizardRoot-'+session['session_id']
+    def firewall(delete=False):
+        if os.name!='nt':return
+        for proto,ports in [('TCP','53,80,443'),('UDP','53')]:
+            args=['netsh','advfirewall','firewall',('delete' if delete else 'add'),'rule','name='+rule+'-'+proto]
+            if not delete:args+=['dir=in','action=allow','protocol='+proto,'localport='+ports,'localip='+session['lan_ip'],'remoteip='+session['station_ip'],'profile=any']
+            result=subprocess.run(args,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
+            if not delete and result.returncode:
+                firewall(delete=True);require(False,'Не удалось создать адресное правило брандмауэра.')
+    for port,kind in [(53,socket.SOCK_DGRAM),(80,socket.SOCK_STREAM),(443,socket.SOCK_STREAM)]:
+        with socket.socket(socket.AF_INET,kind) as sock:sock.bind(('0.0.0.0',port))
+    firewall();publish(listening=False,pid=os.getpid(),message='Проверка слушающих портов. Запись до подтверждения запрещена.')
+    def thread_error(args):
+        publish(listening=False,error_type=args.exc_type.__name__,message='Ошибка сетевого сервера. Проверьте приватный журнал.');(root/'stop.request').touch()
+    threading.excepthook=thread_error
+    def check_ready():
+        for _ in range(60):
+            if state.get('error_type'):return
+            try:
+                with socket.create_connection((session['lan_ip'],80),timeout=.3):pass
+                with socket.create_connection((session['lan_ip'],443),timeout=.3):pass
+                publish(listening=True,message='Стенд готов. Запись до подтверждения запрещена.');return
+            except OSError:time.sleep(.2)
+        publish(listening=False,error_type='ListenerTimeout',message='Не подтверждены слушающие порты.');(root/'stop.request').touch()
+    threading.Thread(target=check_ready,daemon=True).start()
+    def stop_loop():
+        while True:
+            time.sleep(.5)
+            with lock:
+                if (root/'stop.request').exists() and not state['streaming']:
+                    firewall(delete=True);publish(listening=False,message='Стенд остановлен. Верните обычный DNS.');os._exit(0)
+    threading.Thread(target=stop_loop,daemon=True).start();sys.argv=[str(source),'--dns']
+    try:module.main()
+    finally:firewall(delete=True);publish(listening=False)
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser();parser.add_argument('--session',required=True);args=parser.parse_args()
+    try:run(args.session)
+    except Exception as error:
+        save(Path(args.session).parent/'observed.json',{'listening':False,'error_type':type(error).__name__,'message':'Стенд не запущен. Проверьте порты, права и приватный журнал.'});raise

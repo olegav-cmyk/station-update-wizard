@@ -1,0 +1,9 @@
+{
+  "package_version": "2026.11-custom-proxy",
+  "architecture": "linux-arm64",
+  "binary_sha256": "92d46bcb6c9c5b43039068a1be9f0cef7431f4dc506f1f69c30cbe5335ebd65b",
+  "init_sha256": "a8e264d217bc1aa6cf71b02465fe514a6f76d8a5cd43cf172532da3482e7b119",
+  "upstream": "https://github.com/amnezia-vpn/amneziawg-go",
+  "module": "github.com/amnezia-vpn/amneziawg-go/v3/cmd/codex-vpnproxy",
+  "note": "Known tested userspace proxy build; not an upstream latest-release checker. Config and keys supplied separately on device."
+}

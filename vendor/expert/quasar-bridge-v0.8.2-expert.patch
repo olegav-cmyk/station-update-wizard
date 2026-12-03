@@ -1,0 +1,1456 @@
+diff --git a/cmd/quasar-bridge/api_providers.go b/cmd/quasar-bridge/api_providers.go
+new file mode 100644
+index 0000000..7f3585a
+--- /dev/null
++++ b/cmd/quasar-bridge/api_providers.go
+@@ -0,0 +1,254 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"net/http"
++	"net/url"
++	"os"
++	"quasarbridge/internal/bridge"
++	"quasarbridge/internal/llm"
++	"strings"
++	"sync"
++	"time"
++)
++
++type apiProviderConfig struct {
++	AuthMode     string `json:"auth_mode,omitempty"`
++	AccountToken string `json:"account_token,omitempty"`
++	RefreshToken string `json:"refresh_token,omitempty"`
++	ClientID     string `json:"client_id,omitempty"`
++	ClientSecret string `json:"client_secret,omitempty"`
++	Project      string `json:"project,omitempty"`
++	Model        string `json:"model"`
++	APIKey       string `json:"api_key"`
++	MaxTokens    int    `json:"max_tokens,omitempty"`
++}
++type apiCompleter struct {
++	provider      string
++	config        apiProviderConfig
++	http          *http.Client
++	endpoint      string // Test injection only; never read from the credentials file.
++	tokenEndpoint string // Test injection only.
++	mu            sync.Mutex
++	accessToken   string
++	expires       time.Time
++}
++
++func loadAPIProviders(path string) map[string]bridge.Completer {
++	result := map[string]bridge.Completer{}
++	raw, err := os.ReadFile(path)
++	if err != nil {
++		return result
++	}
++	var configs map[string]apiProviderConfig
++	if len(raw) > 65536 || json.Unmarshal(raw, &configs) != nil {
++		return result
++	}
++	for _, name := range []string{"deepseek", "gemini"} {
++		cfg, ok := configs[name]
++		if !ok || cfg.Model == "" || !validAPIAuth(name, cfg) {
++			continue
++		}
++		if cfg.MaxTokens < 16 || cfg.MaxTokens > 4096 {
++			cfg.MaxTokens = 1024
++		}
++		result[name] = &apiCompleter{provider: name, config: cfg, http: &http.Client{Timeout: 90 * time.Second}}
++	}
++	return result
++}
++func (a *apiCompleter) Complete(ctx context.Context, messages []llm.Message, _ bool) (string, error) {
++	system := []string{}
++	history := []map[string]string{}
++	for _, m := range messages {
++		if m.Role == "system" {
++			system = append(system, m.Content)
++			continue
++		}
++		if m.Role == "user" || m.Role == "assistant" {
++			history = append(history, map[string]string{"role": m.Role, "content": m.Content})
++		}
++	}
++	if len(history) == 0 {
++		return "", errors.New("provider has no user message")
++	}
++	body := map[string]any{"model": a.config.Model, "messages": history, "max_tokens": a.config.MaxTokens, "stream": false}
++	endpoint := a.endpoint
++	if a.provider == "deepseek" {
++		if endpoint == "" {
++			endpoint = "https://api.deepseek.com/chat/completions"
++		}
++		if len(system) > 0 {
++			body["messages"] = append([]map[string]string{{"role": "system", "content": strings.Join(system, "\n")}}, history...)
++		}
++		body["thinking"] = map[string]string{"type": "disabled"}
++	} else if a.provider == "gemini" {
++		if endpoint == "" {
++			endpoint = "https://generativelanguage.googleapis.com/v1beta/models/" + url.PathEscape(a.config.Model) + ":generateContent"
++		}
++		contents := []map[string]any{}
++		for _, m := range history {
++			role := m["role"]
++			if role == "assistant" {
++				role = "model"
++			}
++			contents = append(contents, map[string]any{"role": role, "parts": []map[string]string{{"text": m["content"]}}})
++		}
++		body = map[string]any{"contents": contents, "generationConfig": map[string]any{"maxOutputTokens": a.config.MaxTokens}}
++		if len(system) > 0 {
++			body["systemInstruction"] = map[string]any{"parts": []map[string]string{{"text": strings.Join(system, "\n")}}}
++		}
++		if a.config.AuthMode == "account" {
++			if a.endpoint == "" {
++				endpoint = "https://cloudcode-pa.googleapis.com/v1internal:generateContent"
++			}
++			body = map[string]any{"model": a.config.Model, "project": a.config.Project, "request": body}
++		}
++	} else {
++		return "", errors.New("unknown API provider")
++	}
++	payload, err := json.Marshal(body)
++	if err != nil {
++		return "", errors.New("provider request unavailable")
++	}
++	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
++	if err != nil {
++		return "", errors.New("provider endpoint unavailable")
++	}
++	req.Header.Set("Content-Type", "application/json")
++	if a.config.AuthMode == "account" && a.provider == "deepseek" {
++		req.Header.Set("x-dsh-auth-token", a.config.AccountToken)
++	} else if a.config.AuthMode == "account" && a.provider == "gemini" {
++		token, err := a.googleAccessToken(ctx)
++		if err != nil {
++			return "", err
++		}
++		req.Header.Set("Authorization", "Bearer "+token)
++	} else if a.provider == "gemini" {
++		req.Header.Set("x-goog-api-key", a.config.APIKey)
++	} else {
++		req.Header.Set("Authorization", "Bearer "+a.config.APIKey)
++	}
++	client := a.http
++	if client == nil {
++		client = &http.Client{Timeout: 90 * time.Second}
++	}
++	// Never forward keys across an HTTP redirect.
++	safeClient := *client
++	safeClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
++	res, err := safeClient.Do(req)
++	if err != nil {
++		return "", errors.New("provider connection failed")
++	}
++	defer res.Body.Close()
++	if res.StatusCode != 200 {
++		return "", fmt.Errorf("%s API returned HTTP %d", a.provider, res.StatusCode)
++	}
++	raw, err := io.ReadAll(io.LimitReader(res.Body, 2*1024*1024+1))
++	if err != nil || len(raw) > 2*1024*1024 {
++		return "", errors.New("provider response unavailable")
++	}
++	var reply struct {
++		Candidates []struct {
++			Content struct {
++				Parts []struct {
++					Text    string `json:"text"`
++					Thought bool   `json:"thought"`
++				} `json:"parts"`
++			} `json:"content"`
++		} `json:"candidates"`
++		Choices []struct {
++			Message struct {
++				Content string `json:"content"`
++			} `json:"message"`
++		} `json:"choices"`
++	}
++	if a.provider == "gemini" && a.config.AuthMode == "account" {
++		var envelope struct {
++			Response json.RawMessage `json:"response"`
++		}
++		if json.Unmarshal(raw, &envelope) != nil || len(envelope.Response) == 0 {
++			return "", errors.New("account response invalid")
++		}
++		raw = envelope.Response
++	}
++	if json.Unmarshal(raw, &reply) != nil {
++		return "", errors.New("provider response invalid")
++	}
++	texts := []string{}
++	if a.provider == "gemini" && len(reply.Candidates) > 0 {
++		for _, part := range reply.Candidates[0].Content.Parts {
++			if !part.Thought {
++				texts = append(texts, part.Text)
++			}
++		}
++	} else if len(reply.Choices) > 0 {
++		texts = append(texts, reply.Choices[0].Message.Content)
++	}
++	answer := strings.TrimSpace(strings.Join(texts, "\n"))
++	if answer == "" {
++		return "", errors.New("provider returned no final text")
++	}
++	if err := llm.ValidateAnswer(answer); err != nil {
++		return "", errors.New("provider returned non-speech content")
++	}
++	return answer, nil
++}
++
++func validAPIAuth(provider string, cfg apiProviderConfig) bool {
++	if cfg.AuthMode == "account" {
++		if provider == "deepseek" {
++			return cfg.AccountToken != ""
++		}
++		return provider == "gemini" && cfg.RefreshToken != "" && cfg.ClientID != "" && cfg.ClientSecret != "" && cfg.Project != ""
++	}
++	return (cfg.AuthMode == "" || cfg.AuthMode == "api_key") && cfg.APIKey != ""
++}
++
++func (a *apiCompleter) googleAccessToken(ctx context.Context) (string, error) {
++	a.mu.Lock()
++	defer a.mu.Unlock()
++	if a.accessToken != "" && time.Now().Before(a.expires) {
++		return a.accessToken, nil
++	}
++	endpoint := a.tokenEndpoint
++	if endpoint == "" {
++		endpoint = "https://oauth2.googleapis.com/token"
++	}
++	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {a.config.RefreshToken}, "client_id": {a.config.ClientID}, "client_secret": {a.config.ClientSecret}}
++	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
++	if err != nil {
++		return "", errors.New("Google account refresh unavailable")
++	}
++	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
++	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
++	if a.http != nil {
++		client.Transport = a.http.Transport
++	}
++	res, err := client.Do(req)
++	if err != nil {
++		return "", errors.New("Google account refresh failed")
++	}
++	defer res.Body.Close()
++	if res.StatusCode != 200 {
++		return "", errors.New("Google account authorization expired; sign in again")
++	}
++	raw, err := io.ReadAll(io.LimitReader(res.Body, 65537))
++	if err != nil || len(raw) > 65536 {
++		return "", errors.New("Google account refresh invalid")
++	}
++	var reply struct {
++		AccessToken string `json:"access_token"`
++		ExpiresIn   int    `json:"expires_in"`
++	}
++	if json.Unmarshal(raw, &reply) != nil || reply.AccessToken == "" || reply.ExpiresIn < 60 {
++		return "", errors.New("Google account refresh invalid")
++	}
++	a.accessToken = reply.AccessToken
++	a.expires = time.Now().Add(time.Duration(reply.ExpiresIn-30) * time.Second)
++	return a.accessToken, nil
++}
+diff --git a/cmd/quasar-bridge/api_providers_test.go b/cmd/quasar-bridge/api_providers_test.go
+new file mode 100644
+index 0000000..e5ec19a
+--- /dev/null
++++ b/cmd/quasar-bridge/api_providers_test.go
+@@ -0,0 +1,153 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"quasarbridge/internal/llm"
++	"strings"
++	"sync/atomic"
++	"testing"
++)
++
++func TestAPIProviderAccountProtocolsAndRefresh(t *testing.T) {
++	var refreshCalls atomic.Int32
++	refresh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		refreshCalls.Add(1)
++		r.ParseForm()
++		if r.Form.Get("refresh_token") != "fixture-refresh" || r.Form.Get("grant_type") != "refresh_token" {
++			t.Error("invalid refresh request")
++		}
++		w.Write([]byte(`{"access_token":"fixture-access","expires_in":3600}`))
++	}))
++	defer refresh.Close()
++	for _, provider := range []string{"deepseek", "gemini"} {
++		t.Run(provider, func(t *testing.T) {
++			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				if r.Header.Get("x-goog-api-key") != "" {
++					t.Error("API key fallback in account mode")
++				}
++				if provider == "deepseek" {
++					if r.Header.Get("x-dsh-auth-token") != "fixture-account" || r.Header.Get("Authorization") != "" {
++						t.Error("invalid account header")
++					}
++					w.Write([]byte(`{"choices":[{"message":{"content":"4"}}]}`))
++				} else {
++					if r.Header.Get("Authorization") != "Bearer fixture-access" {
++						t.Error("invalid Google bearer")
++					}
++					var body map[string]any
++					json.NewDecoder(r.Body).Decode(&body)
++					if body["project"] != "fixture-project" || body["model"] != "fixture-model" || body["request"] == nil || body["enabled_credit_types"] != nil {
++						t.Error("invalid Code Assist envelope or paid credits enabled")
++					}
++					w.Write([]byte(`{"response":{"candidates":[{"content":{"parts":[{"text":"4"}]}}]}}`))
++				}
++			}))
++			defer server.Close()
++			c := &apiCompleter{provider: provider, config: apiProviderConfig{AuthMode: "account", APIKey: "must-not-use", Model: "fixture-model", AccountToken: "fixture-account", RefreshToken: "fixture-refresh", ClientID: "fixture-client", ClientSecret: "fixture-public-client-secret", Project: "fixture-project"}, http: server.Client(), endpoint: server.URL, tokenEndpoint: refresh.URL}
++			for i := 0; i < 2; i++ {
++				got, err := c.Complete(context.Background(), []llm.Message{{Role: "user", Content: "2+2"}}, false)
++				if err != nil || got != "4" {
++					t.Fatalf("answer=%q err=%v", got, err)
++				}
++			}
++		})
++	}
++	if refreshCalls.Load() != 1 {
++		t.Fatal("refresh cache not used")
++	}
++}
++
++func TestAPIProviderExpiredAccountNeverUsesAPIKey(t *testing.T) {
++	refresh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401); w.Write([]byte("fixture-refresh")) }))
++	defer refresh.Close()
++	c := &apiCompleter{config: apiProviderConfig{RefreshToken: "fixture-refresh"}, tokenEndpoint: refresh.URL}
++	_, err := c.googleAccessToken(context.Background())
++	if err == nil || strings.Contains(err.Error(), "fixture-refresh") {
++		t.Fatal("refresh failure or secret handling")
++	}
++}
++
++func TestAPIProviderOnlyLoadsRetainedServices(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "providers.json")
++	if err := os.WriteFile(path, []byte(`{"claude":{"api_key":"fixture-secret","model":"fixture"},"deepseek":{"api_key":"fixture-secret","model":"fixture"},"gemini":{"api_key":"fixture-secret","model":"fixture"}}`), 0600); err != nil {
++		t.Fatal(err)
++	}
++	providers := loadAPIProviders(path)
++	if len(providers) != 2 || providers["deepseek"] == nil || providers["gemini"] == nil || providers["claude"] != nil {
++		t.Fatal("cancelled service loaded or retained service missing")
++	}
++}
++
++func TestAPIProviderProtocols(t *testing.T) {
++	for _, provider := range []string{"deepseek", "gemini"} {
++		t.Run(provider, func(t *testing.T) {
++			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				var body map[string]any
++				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
++					t.Fatal(err)
++				}
++				if provider == "deepseek" {
++					if body["model"] != "fixture-model" || body["max_tokens"] != float64(32) {
++						t.Fatalf("unexpected model/budget")
++					}
++					if r.Header.Get("Authorization") != "Bearer fixture-secret" {
++						t.Fatalf("DeepSeek auth mismatch")
++					}
++					w.Write([]byte(`{"choices":[{"message":{"content":"4","reasoning_content":"private reasoning"}}]}`))
++				} else {
++					if r.Header.Get("x-goog-api-key") != "fixture-secret" || r.Header.Get("Authorization") != "" {
++						t.Fatalf("Gemini auth mismatch")
++					}
++					if body["generationConfig"].(map[string]any)["maxOutputTokens"] != float64(32) || body["systemInstruction"].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"] != "fixture system" {
++						t.Fatalf("Gemini budget/system mismatch")
++					}
++					w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"private reasoning","thought":true},{"text":"4"}]}}]}`))
++				}
++			}))
++			defer server.Close()
++			c := &apiCompleter{provider: provider, config: apiProviderConfig{Model: "fixture-model", APIKey: "fixture-secret", MaxTokens: 32}, endpoint: server.URL, http: server.Client()}
++			got, err := c.Complete(context.Background(), []llm.Message{{Role: "system", Content: "fixture system"}, {Role: "user", Content: "2+2"}}, false)
++			if err != nil || got != "4" {
++				t.Fatalf("answer=%q error=%v", got, err)
++			}
++		})
++	}
++}
++func TestAPIProviderNeverFollowsRedirectWithKey(t *testing.T) {
++	called := false
++	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
++	defer destination.Close()
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		http.Redirect(w, r, destination.URL, http.StatusTemporaryRedirect)
++	}))
++	defer server.Close()
++	c := &apiCompleter{provider: "deepseek", config: apiProviderConfig{APIKey: "fixture-secret"}, endpoint: server.URL, http: server.Client()}
++	_, err := c.Complete(context.Background(), []llm.Message{{Role: "user", Content: "hi"}}, false)
++	if err == nil || called || strings.Contains(err.Error(), "fixture-secret") {
++		t.Fatal("redirect leaked credentials or was accepted")
++	}
++}
++func TestAPIProviderDoesNotRevealErrorBody(t *testing.T) {
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401); w.Write([]byte("fixture-secret")) }))
++	defer server.Close()
++	c := &apiCompleter{provider: "deepseek", config: apiProviderConfig{APIKey: "fixture-secret"}, endpoint: server.URL, http: server.Client()}
++	_, err := c.Complete(context.Background(), []llm.Message{{Role: "user", Content: "hi"}}, false)
++	if err == nil || strings.Contains(err.Error(), "fixture-secret") {
++		t.Fatal("error body exposed")
++	}
++}
++func TestAPIProviderContextIsolation(t *testing.T) {
++	p, m := selectProvider([]llm.Message{{Role: "system", Content: "system"}, {Role: "user", Content: "спроси у чата, secret chat"}, {Role: "assistant", Content: "secret answer"}, {Role: "user", Content: "спроси у дипсика, hello"}, {Role: "assistant", Content: "hello"}, {Role: "user", Content: "continue"}})
++	if p != "deepseek" || len(m) != 4 || m[1].Content != "hello" || m[3].Content != "continue" {
++		t.Fatalf("context routing failed: %s %+v", p, m)
++	}
++	p, m = selectProvider(append(m, llm.Message{Role: "user", Content: "спроси у гемини, next"}))
++	if p != "gemini" || len(m) != 2 || m[1].Content != "next" {
++		t.Fatalf("provider switch leaked context")
++	}
++}
+diff --git a/cmd/quasar-bridge/expert_act_tasks.go b/cmd/quasar-bridge/expert_act_tasks.go
+new file mode 100644
+index 0000000..95027d3
+--- /dev/null
++++ b/cmd/quasar-bridge/expert_act_tasks.go
+@@ -0,0 +1,155 @@
++package main
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/json"
++	"fmt"
++	"os"
++	"quasarbridge/internal/bridge"
++	"quasarbridge/internal/dialogue"
++	"quasarbridge/internal/llm"
++	"strings"
++	"sync"
++	"time"
++)
++
++type actTask struct {
++	Status  string    `json:"status"`
++	Answer  string    `json:"answer,omitempty"`
++	Updated time.Time `json:"updated"`
++	done    chan struct{}
++}
++type actCompleter struct {
++	delegate   bridge.Completer
++	path       string
++	mu         sync.Mutex
++	tasks      map[string]*actTask
++	foreground time.Duration
++	lifetime   time.Duration
++}
++
++func newActCompleter(delegate bridge.Completer, path string) *actCompleter {
++	a := &actCompleter{delegate: delegate, path: path, tasks: map[string]*actTask{}, foreground: 40 * time.Second, lifetime: 20 * time.Minute}
++	if raw, err := os.ReadFile(path); err == nil {
++		_ = json.Unmarshal(raw, &a.tasks)
++		if a.tasks == nil {
++			a.tasks = map[string]*actTask{}
++		}
++	}
++	for key, t := range a.tasks {
++		if t == nil {
++			delete(a.tasks, key)
++			continue
++		}
++		if t.Status == "running" {
++			t.Status = "interrupted"
++			t.Answer = "Bridge перезапускался. Задача на сервере могла продолжить работу. Проверьте её в разделе Действуй на сайте Алисы."
++		}
++	}
++	_ = a.persistLocked()
++	return a
++}
++func (a *actCompleter) persistLocked() error {
++	if a.path == "" {
++		return nil
++	}
++	raw, err := json.Marshal(a.tasks)
++	if err != nil {
++		return err
++	}
++	return authAtomic(a.path, raw)
++}
++func actCommand(msg []llm.Message) string {
++	text := ""
++	for _, m := range msg {
++		if m.Role == "user" {
++			text = m.Content
++		}
++	}
++	text = strings.Trim(strings.ToLower(strings.TrimSpace(text)), ".,!?;: ")
++	switch text {
++	case "статус", "статус задачи", "что с задачей", "результат", "покажи результат", "как идёт задача", "как идет задача":
++		return "status"
++	case "отмена", "отмени задачу", "отменить задачу", "останови задачу":
++		return "cancel"
++	}
++	return ""
++}
++func (a *actCompleter) Complete(ctx context.Context, msg []llm.Message, _ bool) (string, error) {
++	key := fmt.Sprintf("%x", sha256.Sum256([]byte(dialogue.SpeakerKey(ctx))))
++	command := actCommand(msg)
++	a.mu.Lock()
++	task := a.tasks[key]
++	if command == "cancel" {
++		a.mu.Unlock()
++		return "Для гарантированной отмены откройте задачу в разделе Действуй на сайте Алисы и нажмите остановку. Закрытие голосового сеанса не гарантирует отмену действий на сервере.", nil
++	}
++	if command == "status" {
++		if task == nil {
++			a.mu.Unlock()
++			return "В этом Bridge ещё нет сохранённой задачи Действуй.", nil
++		}
++		if task.Status == "running" {
++			a.mu.Unlock()
++			return "Задача Действуй ещё выполняется. Спросите у агента статус немного позже.", nil
++		}
++		answer := task.Answer
++		a.mu.Unlock()
++		return answer, nil
++	}
++	if task != nil && task.Status == "running" {
++		a.mu.Unlock()
++		return "Предыдущая задача Действуй ещё выполняется. Спросите у агента статус или откройте задачу на сайте Алисы.", nil
++	}
++	if len(a.tasks) >= 32 && task == nil {
++		for k, t := range a.tasks {
++			if t.Status != "running" {
++				delete(a.tasks, k)
++				break
++			}
++		}
++		if len(a.tasks) >= 32 {
++			a.mu.Unlock()
++			return "Достигнут предел одновременных задач Действуй. Дождитесь завершения текущих задач.", nil
++		}
++	}
++	task = &actTask{Status: "running", Updated: time.Now().UTC(), done: make(chan struct{})}
++	a.tasks[key] = task
++	if err := a.persistLocked(); err != nil {
++		delete(a.tasks, key)
++		a.mu.Unlock()
++		return "Не удалось сохранить состояние задачи на колонке. Задача не запускалась. Проверьте свободное место.", nil
++	}
++	a.mu.Unlock()
++	messages := append([]llm.Message(nil), msg...)
++	go func() {
++		work, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.lifetime)
++		defer cancel()
++		answer, err := a.delegate.Complete(work, messages, false)
++		a.mu.Lock()
++		defer a.mu.Unlock()
++		task.Status = "complete"
++		task.Answer = answer
++		if err != nil {
++			task.Status = "error"
++			task.Answer = "Не удалось получить итог задачи Действуй. Проверьте её в веб-чате Алисы перед повторным запуском."
++		}
++		task.Updated = time.Now().UTC()
++		_ = a.persistLocked()
++		close(task.done)
++	}()
++	timer := time.NewTimer(a.foreground)
++	defer timer.Stop()
++	select {
++	case <-task.done:
++		a.mu.Lock()
++		answer := task.Answer
++		a.mu.Unlock()
++		return answer, nil
++	case <-timer.C:
++		return "Задача Действуй выполняется в фоне. Чтобы узнать результат, скажите: спроси у агента, статус.", nil
++	case <-ctx.Done():
++		return "", ctx.Err()
++	}
++}
+diff --git a/cmd/quasar-bridge/expert_act_test.go b/cmd/quasar-bridge/expert_act_test.go
+new file mode 100644
+index 0000000..75980dd
+--- /dev/null
++++ b/cmd/quasar-bridge/expert_act_test.go
+@@ -0,0 +1,173 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"github.com/coder/websocket"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"quasarbridge/internal/dialogue"
++	"quasarbridge/internal/llm"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++type actStub func(context.Context, []llm.Message, bool) (string, error)
++
++func (f actStub) Complete(c context.Context, m []llm.Message, b bool) (string, error) {
++	return f(c, m, b)
++}
++func TestActSelectionAndIsolation(t *testing.T) {
++	msg := []llm.Message{{Role: "system"}, {Role: "user", Content: "спроси у эксперта, пример"}, {Role: "assistant", Content: "ответ"}, {Role: "user", Content: "спроси у агента, посчитай"}, {Role: "assistant", Content: "4"}, {Role: "user", Content: "прибавь 10"}}
++	mode, clean := selectProvider(msg)
++	if mode != "act" || len(clean) != 4 || clean[1].Content != "посчитай" {
++		t.Fatalf("mode=%s clean=%+v", mode, clean)
++	}
++	msg = append(msg, llm.Message{Role: "user", Content: "спроси у чата, привет"})
++	mode, clean = selectProvider(msg)
++	if mode != "chat" || len(clean) != 2 {
++		t.Fatal("Act context leaked into ChatGPT")
++	}
++}
++func TestActEffectivePresetRejectsOldDialogAndOtherRequest(t *testing.T) {
++	old := expertMap{"header": expertMap{"name": "DialogControl", "refMessageId": "ours"}, "payload": expertMap{"preset": "jeeves_agent_mode"}}
++	if effectivePreset(old, "ours") != "" {
++		t.Fatal("accepted a historic dialog")
++	}
++	good := expertMap{"header": expertMap{"name": "VinsResponse", "refMessageId": "ours"}, "payload": expertMap{"effective_alice_2_settings": expertMap{"preset": "jeeves_agent_mode"}}}
++	if effectivePreset(good, "other") != "" || effectivePreset(good, "ours") != "jeeves_agent_mode" {
++		t.Fatal("request matching failed")
++	}
++}
++func TestActProtocolBothModesAndFallbackRefused(t *testing.T) {
++	for _, mode := range []expertMode{modeExpert, modeAct} {
++		for _, fallback := range []bool{false, true} {
++			t.Run(string(mode)+map[bool]string{false: "-ok", true: "-wrong"}[fallback], func(t *testing.T) {
++				auth, _ := authFixture(t, `{"isLoggedIn":true,"login":"fixture","icookie":"fresh-session-cookie-value-12345","yandexuid":"12345"}`)
++				s := expertSession{Sync: expertMap{"event": expertMap{"header": expertMap{}, "payload": expertMap{}}}, Input: expertMap{"event": expertMap{"header": expertMap{}, "payload": expertMap{"header": expertMap{"dialog_id": "old-dialog", "request_id": "old-request"}, "request": expertMap{"event": expertMap{}, "additional_options": expertMap{}}}}}}
++				raw, _ := json.Marshal(s)
++				if err := os.WriteFile(auth.sessionPath, raw, 0600); err != nil {
++					t.Fatal(err)
++				}
++				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++					ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{"alice.yandex.ru"}})
++					if err != nil {
++						return
++					}
++					defer ws.CloseNow()
++					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++					defer cancel()
++					if _, _, err = ws.Read(ctx); err != nil {
++						return
++					}
++					_, data, err := ws.Read(ctx)
++					if err != nil {
++						return
++					}
++					var in expertMap
++					_ = json.Unmarshal(data, &in)
++					p := exObj(exObj(in["event"])["payload"])
++					rid := exStr(exObj(p["header"])["request_id"])
++					if int(exObj(p["header"])["dialog_type"].(float64)) != mode.dialogType() || exStr(exObj(p["alice_2_settings"])["preset"]) != mode.preset() {
++						t.Error("outbound mode mismatch")
++					}
++					preset := mode.preset()
++					if fallback {
++						preset = "wrong-mode"
++					}
++					frames := []expertMap{{"directive": expertMap{"header": expertMap{"name": "DialogControl"}, "payload": expertMap{"preset": mode.preset()}}}, {"directive": expertMap{"header": expertMap{"name": "VinsResponse", "refMessageId": rid}, "payload": expertMap{"effective_alice_2_settings": expertMap{"preset": preset}}}}, {"directive": expertMap{"header": expertMap{"name": "DeferredAliceResponse"}, "payload": expertMap{"json_response": expertMap{"request_id": rid, "is_last": true, "base_response": expertMap{"cards": []any{expertMap{"neuro_structured_blocks_card": expertMap{"plain_text": "4"}}}}}}}}}
++					for _, f := range frames {
++						b, _ := json.Marshal(f)
++						if ws.Write(ctx, websocket.MessageText, b) != nil {
++							return
++						}
++					}
++				}))
++				defer server.Close()
++				direct := &expertDirect{path: auth.sessionPath, auth: auth, mode: mode, endpoint: "ws" + strings.TrimPrefix(server.URL, "http")}
++				answer, err := direct.completeDirect(context.Background(), []llm.Message{{Role: "user", Content: "2+2"}}, false)
++				if fallback {
++					if err == nil {
++						t.Fatal("accepted server fallback")
++					}
++				} else if err != nil || answer != "4" {
++					t.Fatalf("answer=%q err=%v", answer, err)
++				}
++			})
++		}
++	}
++}
++func TestActBackgroundStatusAndRestart(t *testing.T) {
++	done := make(chan struct{})
++	var calls atomic.Int32
++	a := newActCompleter(actStub(func(ctx context.Context, m []llm.Message, b bool) (string, error) {
++		calls.Add(1)
++		<-done
++		return "42", nil
++	}), filepath.Join(t.TempDir(), "tasks.json"))
++	a.foreground = time.Millisecond
++	ctx := dialogue.WithSpeaker(context.Background(), "speaker-a")
++	reply, err := a.Complete(ctx, []llm.Message{{Role: "user", Content: "работа"}}, false)
++	if err != nil || !strings.Contains(reply, "в фоне") {
++		t.Fatal(reply, err)
++	}
++	status, _ := a.Complete(ctx, []llm.Message{{Role: "user", Content: "статус"}}, false)
++	if !strings.Contains(status, "ещё выполняется") {
++		t.Fatal(status)
++	}
++	other, _ := a.Complete(dialogue.WithSpeaker(context.Background(), "speaker-b"), []llm.Message{{Role: "user", Content: "статус"}}, false)
++	if !strings.Contains(other, "ещё нет") {
++		t.Fatal("speaker isolation failed")
++	}
++	restarted := newActCompleter(a.delegate, a.path)
++	r, _ := restarted.Complete(ctx, []llm.Message{{Role: "user", Content: "статус"}}, false)
++	if !strings.Contains(r, "перезапускался") {
++		t.Fatal(r)
++	}
++	close(done)
++	deadline := time.Now().Add(time.Second)
++	for time.Now().Before(deadline) {
++		status, _ = a.Complete(ctx, []llm.Message{{Role: "user", Content: "статус"}}, false)
++		if status == "42" {
++			break
++		}
++		time.Sleep(time.Millisecond)
++	}
++	if status != "42" || calls.Load() != 1 {
++		t.Fatalf("result=%s calls=%d", status, calls.Load())
++	}
++	loaded := newActCompleter(a.delegate, a.path)
++	status, _ = loaded.Complete(ctx, []llm.Message{{Role: "user", Content: "статус"}}, false)
++	if status != "42" {
++		t.Fatal("completed result not persisted")
++	}
++}
++func TestActDoesNotPretendServerTaskWasCancelled(t *testing.T) {
++	a := newActCompleter(actStub(func(context.Context, []llm.Message, bool) (string, error) {
++		t.Fatal("cancel started work")
++		return "", nil
++	}), "")
++	s, _ := a.Complete(context.Background(), []llm.Message{{Role: "user", Content: "отмени задачу"}}, false)
++	if !strings.Contains(s, "на сайте") {
++		t.Fatal(s)
++	}
++	if !agentNeedsWeb(expertMap{"componentName": "jeeves_elicitation"}) {
++		t.Fatal("web confirmation not detected")
++	}
++	if agentNeedsWeb(expertMap{"plain_text": "4"}) {
++		t.Fatal("ordinary reply rejected")
++	}
++}
++
++func TestActStateFailureDoesNotLaunchWork(t *testing.T) {
++	var calls atomic.Int32
++	a := newActCompleter(actStub(func(context.Context, []llm.Message, bool) (string, error) { calls.Add(1); return "4", nil }), filepath.Join(t.TempDir(), "missing", "tasks.json"))
++	reply, err := a.Complete(context.Background(), []llm.Message{{Role: "user", Content: "2+2"}}, false)
++	if err != nil || !strings.Contains(reply, "не запускалась") || calls.Load() != 0 {
++		t.Fatalf("reply=%s calls=%d err=%v", reply, calls.Load(), err)
++	}
++}
+diff --git a/cmd/quasar-bridge/expert_auth.go b/cmd/quasar-bridge/expert_auth.go
+new file mode 100644
+index 0000000..c2bba72
+--- /dev/null
++++ b/cmd/quasar-bridge/expert_auth.go
+@@ -0,0 +1,20 @@
++package main
++import("context";"crypto/sha256";"encoding/hex";"encoding/json";"errors";"io";"log/slog";"net/http";"net/http/cookiejar";"net/url";"os";"path/filepath";"regexp";"strings";"sync";"time")
++var errExpertReauth=errors.New("expert reauthentication required")
++type expertAuthState struct{Version int `json:"version"`;Cookies []*http.Cookie `json:"cookies"`;AccountHash string `json:"account_hash"`;LastRefresh time.Time `json:"last_refresh"`}
++type expertCookieJar struct{mu sync.Mutex;jar http.CookieJar;items map[string]*http.Cookie}
++func authCookieKey(c *http.Cookie)string{return strings.ToLower(c.Domain)+"|"+c.Path+"|"+c.Name}
++func(j *expertCookieJar)Cookies(u *url.URL)[]*http.Cookie{return j.jar.Cookies(u)}
++func(j *expertCookieJar)SetCookies(u *url.URL,cookies []*http.Cookie){j.jar.SetCookies(u,cookies);j.mu.Lock();defer j.mu.Unlock();for _,c:=range cookies{cp:=*c;if cp.Domain==""{cp.Domain=u.Hostname()};if cp.Path==""{cp.Path="/"};key:=authCookieKey(&cp);if cp.MaxAge<0{delete(j.items,key);continue};if cp.MaxAge>0{cp.Expires=time.Now().Add(time.Duration(cp.MaxAge)*time.Second);cp.MaxAge=0};j.items[key]=&cp}}
++func(j *expertCookieJar)Snapshot()[]*http.Cookie{j.mu.Lock();defer j.mu.Unlock();out:=[]*http.Cookie{};for _,c:=range j.items{if !c.Expires.IsZero()&&c.Expires.Before(time.Now()){continue};cp:=*c;out=append(out,&cp)};return out}
++type expertAuth struct{mu sync.Mutex;path string;sessionPath string;refreshURL string;state expertAuthState;jar *expertCookieJar;client *http.Client;loaded bool;lastErr error;retryAfter time.Time}
++func(a *expertAuth)load()error{if a.loaded{return nil};raw,err:=os.ReadFile(a.path);if err!=nil||json.Unmarshal(raw,&a.state)!=nil||a.state.Version!=1||len(a.state.AccountHash)!=64{return errExpertReauth};jar,_:=cookiejar.New(nil);a.jar=&expertCookieJar{jar:jar,items:map[string]*http.Cookie{}};origin,_:=url.Parse("https://alice.yandex.ru/");for _,c:=range a.state.Cookies{domain:=strings.TrimPrefix(strings.ToLower(c.Domain),".");if domain!="yandex.ru"&&domain!="alice.yandex.ru"{continue};a.jar.SetCookies(origin,[]*http.Cookie{c})};a.client=&http.Client{Jar:a.jar,Timeout:20*time.Second,CheckRedirect:func(r *http.Request,via []*http.Request)error{if r.URL.Scheme!="https"||r.URL.Hostname()!="alice.yandex.ru"||len(via)>3{return http.ErrUseLastResponse};return nil}};a.loaded=true;return nil}
++func authAtomic(path string,data []byte)error{temp:=path+".new";f,err:=os.OpenFile(temp,os.O_WRONLY|os.O_CREATE|os.O_TRUNC,0600);if err!=nil{return err};if _,err=f.Write(data);err==nil{err=f.Sync()};closeErr:=f.Close();if err!=nil{return err};if closeErr!=nil{return closeErr};return os.Rename(temp,path)}
++func(a *expertAuth)status(state string){data,_:=json.MarshalIndent(map[string]any{"state":state,"last_refresh":a.state.LastRefresh,"automatic_refresh":true,"password_stored":false},"","  ");_ =authAtomic(filepath.Join(filepath.Dir(a.path),"auth-status.json"),data)}
++var signedInPattern=regexp.MustCompile(`"isLoggedIn"\s*:\s*true`)
++func pageAuthField(page,key string)(string,error){pattern:=regexp.MustCompile(`"`+regexp.QuoteMeta(key)+`"\s*:\s*("(?:\\.|[^"\\])*")`);m:=pattern.FindStringSubmatch(page);if len(m)<2{return "",errors.New("expert session page format changed")};var value string;if json.Unmarshal([]byte(m[1]),&value)!=nil{return "",errors.New("expert session page format changed")};return value,nil}
++func(a *expertAuth)Ensure(ctx context.Context,force bool)error{a.mu.Lock();defer a.mu.Unlock();if err:=a.load();err!=nil{a.status("reauthentication_required");return err};if !force&&a.lastErr!=nil&&time.Now().Before(a.retryAfter){return a.lastErr};if !force&&a.lastErr==nil&&time.Since(a.state.LastRefresh)<6*time.Hour{return nil};err:=a.refresh(ctx);a.lastErr=err;if err!=nil{a.retryAfter=time.Now().Add(time.Minute);if errors.Is(err,errExpertReauth){a.status("reauthentication_required")}else{a.status("refresh_temporarily_failed")};return err};a.retryAfter=time.Time{};return nil}
++func(a *expertAuth)refresh(ctx context.Context)error{target:=a.refreshURL;if target==""{target="https://alice.yandex.ru/?model=alice-agents-expert"};req,_:=http.NewRequestWithContext(ctx,"GET",target,nil);req.Header.Set("Accept","text/html");req.Header.Set("Accept-Language","ru-RU,ru;q=0.9");req.Header.Set("User-Agent","Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36");resp,err:=a.client.Do(req);if err!=nil{return errors.New("expert authorization refresh transport failed")};defer resp.Body.Close();if resp.StatusCode==401||resp.StatusCode==403||resp.StatusCode>=300&&resp.StatusCode<400{return errExpertReauth};if resp.StatusCode!=200{return errors.New("expert authorization refresh unavailable")};body,err:=io.ReadAll(io.LimitReader(resp.Body,4<<20));if err!=nil{return errors.New("expert authorization refresh response incomplete")};html:=string(body);if !signedInPattern.MatchString(html){return errExpertReauth};login,err:=pageAuthField(html,"login");if err!=nil||login==""{return errExpertReauth};hash:=sha256.Sum256([]byte(strings.ToLower(login)));if hex.EncodeToString(hash[:])!=a.state.AccountHash{return errors.New("expert authorization account mismatch")};icookie,err:=pageAuthField(html,"icookie");if err!=nil||len(icookie)<20{return errors.New("expert session page format changed")};yuid,err:=pageAuthField(html,"yandexuid");if err!=nil{return err};raw,err:=os.ReadFile(a.sessionPath);if err!=nil{return errors.New("expert session unavailable")};var session expertSession;if json.Unmarshal(raw,&session)!=nil{return errors.New("expert session unavailable")};syncPayload:=exObj(exObj(session.Sync["event"])["payload"]);syncPayload["icookie"]=icookie;syncPayload["yandexuid"]=yuid;request:=exObj(exObj(exObj(session.Input["event"])["payload"])["request"]);exObj(request["additional_options"])["icookie"]=icookie;data,_:=json.MarshalIndent(session,"","  ");if err=authAtomic(a.sessionPath,data);err!=nil{return errors.New("expert session persistence failed")};a.state.Cookies=a.jar.Snapshot();a.state.LastRefresh=time.Now().UTC();data,_=json.MarshalIndent(a.state,"","  ");if err=authAtomic(a.path,data);err!=nil{return errors.New("expert auth persistence failed")};a.status("signed_in");slog.Info("expert_authorization_refreshed","account_verified",true);return nil}
++func(a *expertAuth)WSClient()*http.Client{a.mu.Lock();defer a.mu.Unlock();copy:=*a.client;copy.Timeout=0;return &copy}
++func expertAuthRetryDelay(err error)time.Duration{if err!=nil&&!errors.Is(err,errExpertReauth){return time.Minute};return time.Hour}
++func(a *expertAuth)Maintain(){for{ctx,cancel:=context.WithTimeout(context.Background(),25*time.Second);err:=a.Ensure(ctx,true);cancel();time.Sleep(expertAuthRetryDelay(err))}}
+diff --git a/cmd/quasar-bridge/expert_auth_test.go b/cmd/quasar-bridge/expert_auth_test.go
+new file mode 100644
+index 0000000..5cfa4d7
+--- /dev/null
++++ b/cmd/quasar-bridge/expert_auth_test.go
+@@ -0,0 +1,8 @@
++package main
++import("context";"crypto/sha256";"encoding/hex";"encoding/json";"errors";"net/http";"net/http/cookiejar";"net/http/httptest";"net/url";"os";"path/filepath";"testing";"time")
++func authFixture(t *testing.T,html string)(*expertAuth,[]byte){t.Helper();server:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){http.SetCookie(w,&http.Cookie{Name:"Session_id",Value:"rotated-fixture",Path:"/",Secure:true,HttpOnly:true});w.Write([]byte(html))}));t.Cleanup(server.Close);j,_:=cookiejar.New(nil);jar:=&expertCookieJar{jar:j,items:map[string]*http.Cookie{}};u,_:=url.Parse(server.URL);jar.SetCookies(u,[]*http.Cookie{{Name:"Session_id",Value:"old-fixture",Path:"/",Secure:true,HttpOnly:true}});client:=server.Client();client.Jar=jar;dir:=t.TempDir();session:=expertSession{Sync:expertMap{"event":expertMap{"payload":expertMap{"icookie":"old"}}},Input:expertMap{"event":expertMap{"payload":expertMap{"request":expertMap{"additional_options":expertMap{"icookie":"old"}}}}}};raw,_:=json.Marshal(session);sessionPath:=filepath.Join(dir,"session.json");os.WriteFile(sessionPath,raw,0600);h:=sha256.Sum256([]byte("fixture"));return &expertAuth{path:filepath.Join(dir,"auth.json"),sessionPath:sessionPath,refreshURL:server.URL,state:expertAuthState{Version:1,AccountHash:hex.EncodeToString(h[:])},jar:jar,client:client,loaded:true},raw}
++func TestExpertAuthRenewalPersists(t *testing.T){a,_:=authFixture(t,`{"isLoggedIn":true,"login":"fixture","icookie":"fresh-session-cookie-value-12345","yandexuid":"12345"}`);if err:=a.Ensure(context.Background(),true);err!=nil{t.Fatal(err)};if time.Since(a.state.LastRefresh)>time.Minute{t.Fatal("refresh time not updated")};raw,err:=os.ReadFile(a.path);if err!=nil{t.Fatal(err)};var s expertAuthState;if json.Unmarshal(raw,&s)!=nil{t.Fatal("invalid saved auth")};found:=false;for _,c:=range s.Cookies{if c.Name=="Session_id"&&c.Value=="rotated-fixture"{found=true}};if !found{t.Fatal("rotated cookie not saved")};raw,_=os.ReadFile(a.sessionPath);var session expertSession;json.Unmarshal(raw,&session);if exStr(exObj(exObj(session.Sync["event"])["payload"])["icookie"])!="fresh-session-cookie-value-12345"{t.Fatal("sync cookie not renewed")}}
++func TestExpertAuthRevokedFailsClosed(t *testing.T){a,original:=authFixture(t,`{"isLoggedIn":false,"login":""}`);err:=a.Ensure(context.Background(),true);if !errors.Is(err,errExpertReauth){t.Fatalf("expected reauth: %v",err)};after,_:=os.ReadFile(a.sessionPath);if string(original)!=string(after){t.Fatal("revoked login replaced working session")}}
++func TestExpertAuthAccountMismatch(t *testing.T){a,original:=authFixture(t,`{"isLoggedIn":true,"login":"someone-else","icookie":"fresh-session-cookie-value-12345","yandexuid":"9999"}`);if err:=a.Ensure(context.Background(),true);err==nil{t.Fatal("wrong account accepted")};after,_:=os.ReadFile(a.sessionPath);if string(original)!=string(after){t.Fatal("wrong account overwrote session")}}
++
++func TestExpertAuthRetryPolicy(t *testing.T){if expertAuthRetryDelay(errors.New("temporary network"))!=time.Minute{t.Fatal("temporary failure must retry in one minute")};if expertAuthRetryDelay(nil)!=time.Hour{t.Fatal("healthy refresh period changed")};if expertAuthRetryDelay(errExpertReauth)!=time.Hour{t.Fatal("revoked session must not retry aggressively")}}
+diff --git a/cmd/quasar-bridge/expert_direct.go b/cmd/quasar-bridge/expert_direct.go
+new file mode 100644
+index 0000000..50f97e8
+--- /dev/null
++++ b/cmd/quasar-bridge/expert_direct.go
+@@ -0,0 +1,429 @@
++package main
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"github.com/coder/websocket"
++	"log/slog"
++	"net/http"
++	"os"
++	"path/filepath"
++	"quasarbridge/internal/bridge"
++	"quasarbridge/internal/dialogue"
++	"quasarbridge/internal/llm"
++	"regexp"
++	"strings"
++	"sync"
++	"time"
++)
++
++type expertMap = map[string]any
++type expertSession struct {
++	Sync          expertMap   `json:"sync"`
++	Input         expertMap   `json:"input"`
++	Subscriptions []expertMap `json:"subscriptions"`
++}
++type expertMode string
++
++const (
++	modeExpert expertMode = "expert"
++	modeAct    expertMode = "act"
++)
++
++func (m expertMode) preset() string {
++	if m == modeAct {
++		return "jeeves_agent_mode"
++	}
++	return "agents_RnServiceAliceExpert"
++}
++func (m expertMode) dialogType() int {
++	if m == modeAct {
++		return 17
++	}
++	return 2
++}
++func exObj(x any) expertMap {
++	v, _ := x.(map[string]any)
++	if v == nil {
++		return expertMap{}
++	}
++	return v
++}
++func exStr(x any) string { s, _ := x.(string); return s }
++func exClone(x expertMap) expertMap {
++	b, _ := json.Marshal(x)
++	var y expertMap
++	_ = json.Unmarshal(b, &y)
++	return y
++}
++func exID() string {
++	t := time.Now().UnixNano()
++	return fmt.Sprintf("%08x-%04x-4000-8000-%012x", t&0xffffffff, (t>>16)&0xffff, t&0xffffffffffff)
++}
++func exReplace(x any, old, new string) any {
++	switch v := x.(type) {
++	case map[string]any:
++		for k, a := range v {
++			v[k] = exReplace(a, old, new)
++		}
++	case []any:
++		for i, a := range v {
++			v[i] = exReplace(a, old, new)
++		}
++	case string:
++		if old != "" && v == old {
++			return new
++		}
++	}
++	return x
++}
++
++// Match effective settings for this request, never a preset in an old dialog.
++func effectivePreset(d expertMap, rid string) string {
++	h := exObj(d["header"])
++	p := exObj(d["payload"])
++	if exStr(h["name"]) != "VinsResponse" {
++		return ""
++	}
++	if exStr(h["refMessageId"]) != rid && exStr(exObj(p["header"])["request_id"]) != rid {
++		return ""
++	}
++	if v := exStr(exObj(p["effective_alice_2_settings"])["preset"]); v != "" {
++		return v
++	}
++	return exStr(exObj(exObj(exObj(p["response"])["alice_2_effective_settings"])["effective_settings"])["preset"])
++}
++func agentNeedsWeb(x any) bool {
++	switch v := x.(type) {
++	case map[string]any:
++		c := exStr(v["componentName"])
++		if c == "" {
++			c = exStr(v["component_name"])
++		}
++		if c == "jeeves_plugin_authorization" || c == "jeeves_elicitation" {
++			return true
++		}
++		if exStr(v["type"]) == "elicitation" && exStr(v["status"]) == "NEED_INFO" {
++			return true
++		}
++		for _, a := range v {
++			if agentNeedsWeb(a) {
++				return true
++			}
++		}
++	case []any:
++		for _, a := range v {
++			if agentNeedsWeb(a) {
++				return true
++			}
++		}
++	}
++	return false
++}
++
++type expertDirect struct {
++	path     string
++	auth     *expertAuth
++	mode     expertMode
++	mu       sync.Mutex
++	dialogs  map[string]string
++	endpoint string
++}
++
++func (e *expertDirect) Complete(ctx context.Context, msg []llm.Message, b bool) (string, error) {
++	start := time.Now()
++	answer, err := e.completeDirect(ctx, msg, b)
++	if errors.Is(err, errExpertReauth) {
++		return "Для Эксперта и режима Действуй нужно заново войти в аккаунт Яндекса. ChatGPT продолжает работать.", nil
++	}
++	slog.Info("expert_direct_result", "mode", e.mode, "error_category", exErrorCategory(err), "elapsed_ms", time.Since(start).Milliseconds())
++	return answer, err
++}
++func exErrorCategory(err error) string {
++	if err == nil {
++		return "none"
++	}
++	for _, code := range []string{"expert session unavailable", "expert question missing", "expert connection failed", "expert response interrupted", "expert mode not confirmed", "expert mode mismatch", "expert final answer missing"} {
++		if err.Error() == code {
++			return code
++		}
++	}
++	if errors.Is(err, context.DeadlineExceeded) {
++		return "deadline"
++	}
++	if errors.Is(err, context.Canceled) {
++		return "canceled"
++	}
++	return "other"
++}
++func (e *expertDirect) completeDirect(ctx context.Context, msg []llm.Message, _ bool) (string, error) {
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	if e.auth == nil {
++		return "", errExpertReauth
++	}
++	if err := e.auth.Ensure(ctx, true); err != nil {
++		return "", err
++	}
++	var s expertSession
++	raw, err := os.ReadFile(e.path)
++	if err != nil || json.Unmarshal(raw, &s) != nil {
++		return "", errors.New("expert session unavailable")
++	}
++	prompt, first := "", ""
++	continued := false
++	for _, m := range msg {
++		if m.Role == "assistant" {
++			continued = true
++		}
++		if m.Role == "user" {
++			if first == "" {
++				first = m.Content
++			}
++			prompt = m.Content
++		}
++	}
++	if prompt == "" {
++		return "", errors.New("expert question missing")
++	}
++	if e.dialogs == nil {
++		e.dialogs = map[string]string{}
++	}
++	sum := sha256.Sum256([]byte(dialogue.SpeakerKey(ctx) + "|" + string(e.mode) + "|" + first))
++	key := fmt.Sprintf("%x", sum)
++	dialog := e.dialogs[key]
++	if !continued || dialog == "" {
++		dialog = exID()
++		e.dialogs[key] = dialog
++	}
++	if len(e.dialogs) > 64 {
++		e.dialogs = map[string]string{key: dialog}
++	}
++	endpoint := e.endpoint
++	if endpoint == "" {
++		endpoint = "wss://alice.yandex.ru/uni.ws"
++	}
++	ws, _, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{HTTPClient: e.auth.WSClient(), HTTPHeader: http.Header{"Origin": []string{"https://alice.yandex.ru"}}})
++	if err != nil {
++		return "", errors.New("expert connection failed")
++	}
++	defer ws.CloseNow()
++	ws.SetReadLimit(8 << 20)
++	send := func(v expertMap) error { b, _ := json.Marshal(v); return ws.Write(ctx, websocket.MessageText, b) }
++	sy := exClone(s.Sync)
++	sh := exObj(exObj(sy["event"])["header"])
++	sh["messageId"] = exID()
++	sh["seqNumber"] = 1
++	if err = send(sy); err != nil {
++		return "", err
++	}
++	in := exClone(s.Input)
++	pl := exObj(exObj(in["event"])["payload"])
++	ih := exObj(pl["header"])
++	oldDialog := exStr(ih["dialog_id"])
++	oldReq := exStr(ih["request_id"])
++	rid := exID()
++	if oldDialog == "" || oldReq == "" {
++		return "", errors.New("expert session unavailable")
++	}
++	exReplace(in, oldDialog, dialog)
++	exReplace(in, oldReq, rid)
++	exObj(exObj(in["event"])["header"])["messageId"] = rid
++	exObj(exObj(in["event"])["header"])["seqNumber"] = len(s.Subscriptions) + 2
++	pl = exObj(exObj(in["event"])["payload"])
++	exObj(pl["header"])["dialog_type"] = e.mode.dialogType()
++	pl["alice_2_settings"] = expertMap{"preset": e.mode.preset(), "mode": "External"}
++	exObj(exObj(pl["request"])["event"])["text"] = prompt + "\nОтвет предназначен для озвучивания: кратко, без Markdown и служебных рассуждений."
++	for i, sub := range s.Subscriptions {
++		cp := exClone(sub)
++		exReplace(cp, oldDialog, dialog)
++		h := exObj(exObj(cp["event"])["header"])
++		h["messageId"] = exID()
++		h["seqNumber"] = i + 2
++		if err = send(cp); err != nil {
++			return "", err
++		}
++	}
++	if err = send(in); err != nil {
++		return "", err
++	}
++	verified, result := false, ""
++	for {
++		_, b, err := ws.Read(ctx)
++		if err != nil {
++			if ctx.Err() != nil {
++				return "", ctx.Err()
++			}
++			return "", errors.New("expert response interrupted")
++		}
++		var f expertMap
++		if json.Unmarshal(b, &f) != nil {
++			continue
++		}
++		dr := exObj(f["directive"])
++		h := exObj(dr["header"])
++		pl := exObj(dr["payload"])
++		name := exStr(h["name"])
++		if name == "Ping" {
++			if err = send(expertMap{"event": expertMap{"header": expertMap{"namespace": "System", "name": "Pong", "messageId": exID(), "refMessageId": h["messageId"]}, "payload": expertMap{}}}); err != nil {
++				return "", err
++			}
++			continue
++		}
++		if preset := effectivePreset(dr, rid); preset != "" {
++			if preset != e.mode.preset() {
++				return "", errors.New("expert mode mismatch")
++			}
++			verified = true
++			slog.Info("yandex_mode_verified", "mode", e.mode)
++		}
++		if name != "DeferredAliceResponse" {
++			continue
++		}
++		jr := exObj(pl["json_response"])
++		if exStr(jr["request_id"]) != rid {
++			continue
++		}
++		base := exObj(jr["base_response"])
++		if e.mode == modeAct && verified && agentNeedsWeb(base) {
++			return "Режиму Действуй требуется уточнение, подтверждение или подключение сервиса. Откройте задачу в разделе Действуй на сайте Алисы. Я не подтверждал действия автоматически.", nil
++		}
++		cards, _ := base["cards"].([]any)
++		for _, card := range cards {
++			if text := exStr(exObj(exObj(card)["neuro_structured_blocks_card"])["plain_text"]); text != "" {
++				result = text
++			}
++		}
++		if last, _ := jr["is_last"].(bool); last {
++			if !verified {
++				return "", errors.New("expert mode not confirmed")
++			}
++			if result == "" {
++				return "", errors.New("expert final answer missing")
++			}
++			return strings.TrimSpace(result), nil
++		}
++	}
++}
++
++var dualPrefix = regexp.MustCompile(`(?i)^\s*(?:алиса[,\s]+)?спроси\s+у\s+(чата|эксперта|агента|дипсика|дипсик|deepseek|гемини|джемини|gemini)(?:[\s,:;.!?—]+|$)`)
++
++type dualCompleter struct {
++	primary bridge.Completer
++	expert  bridge.Completer
++	act     bridge.Completer
++	extra   map[string]bridge.Completer
++}
++
++func selectProvider(msg []llm.Message) (string, []llm.Message) {
++	provider, start := "chat", 1
++	system := []llm.Message{}
++	for _, m := range msg {
++		if m.Role == "system" {
++			system = append(system, m)
++		}
++	}
++	for i, m := range msg {
++		if m.Role != "user" {
++			continue
++		}
++		match := dualPrefix.FindStringSubmatch(m.Content)
++		if len(match) > 1 {
++			next := "chat"
++			switch strings.ToLower(match[1]) {
++			case "эксперта":
++				next = "expert"
++			case "агента":
++				next = "act"
++			case "дипсика", "дипсик", "deepseek":
++				next = "deepseek"
++			case "гемини", "джемини", "gemini":
++				next = "gemini"
++			}
++			if next != provider {
++				start = i
++			}
++			provider = next
++		}
++	}
++	out := append([]llm.Message{}, system...)
++	for i, m := range msg {
++		if i < start || m.Role == "system" {
++			continue
++		}
++		if m.Role == "user" {
++			m.Content = dualPrefix.ReplaceAllString(m.Content, "")
++		}
++		out = append(out, m)
++	}
++	return provider, out
++}
++func selectDual(msg []llm.Message) (bool, []llm.Message) {
++	p, m := selectProvider(msg)
++	return p != "chat", m
++}
++func (d *dualCompleter) Complete(ctx context.Context, msg []llm.Message, b bool) (string, error) {
++	s, _, e := d.CompleteDialogue(ctx, msg, false)
++	return s, e
++}
++func (d *dualCompleter) CompleteDialogue(ctx context.Context, msg []llm.Message, private bool) (string, bool, error) {
++	provider, clean := selectProvider(msg)
++	slog.Info("dual_model_selected", "provider", provider, "messages", len(msg), "clean_messages", len(clean))
++	if provider != "chat" {
++		if len(clean) > 0 && strings.TrimSpace(clean[len(clean)-1].Content) == "" {
++			if provider == "act" {
++				return "Что поручить режиму Действуй?", false, nil
++			}
++			return "Что хочешь спросить у эксперта?", false, nil
++		}
++		target := d.expert
++		if provider == "act" {
++			target = d.act
++		}
++		if provider == "deepseek" || provider == "gemini" {
++			target = d.extra[provider]
++		}
++		if target == nil {
++			return "", false, errors.New("provider session unavailable")
++		}
++		text, err := target.Complete(ctx, clean, false)
++		return text, false, err
++	}
++	if c, ok := d.primary.(interface {
++		CompleteDialogue(context.Context, []llm.Message, bool) (string, bool, error)
++	}); ok {
++		return c.CompleteDialogue(ctx, clean, private)
++	}
++	if d.primary == nil {
++		return "", private, errors.New("primary provider unavailable")
++	}
++	text, err := d.primary.Complete(ctx, clean, false)
++	return text, private, err
++}
++func enableDualProvider(e *bridge.Engine) {
++	path := os.Getenv("QUASAR_EXPERT_SESSION")
++	apiPath := os.Getenv("QUASAR_API_PROVIDERS")
++	if path == "" && apiPath == "" {
++		return
++	}
++	primary := e.LLM
++	if e.Assistant != nil {
++		primary = e.Assistant
++	}
++	d := &dualCompleter{primary: primary, extra: loadAPIProviders(apiPath)}
++	if path != "" {
++		auth := &expertAuth{path: filepath.Join(filepath.Dir(path), "auth.json"), sessionPath: path}
++		go auth.Maintain()
++		act := newActCompleter(&expertDirect{path: path, auth: auth, mode: modeAct}, filepath.Join(filepath.Dir(path), "act-task-state.json"))
++		d.expert = &expertDirect{path: path, auth: auth, mode: modeExpert}
++		d.act = act
++		if os.Getenv("QUASAR_EXPERT_MODE") == "act" {
++			d.expert = act
++		}
++	}
++	e.Assistant = d
++	e.StripPrefixes = nil
++}
+diff --git a/cmd/quasar-bridge/expert_direct_test.go b/cmd/quasar-bridge/expert_direct_test.go
+new file mode 100644
+index 0000000..4c4d18f
+--- /dev/null
++++ b/cmd/quasar-bridge/expert_direct_test.go
+@@ -0,0 +1,9 @@
++package main
++import("testing";"context";"quasarbridge/internal/llm")
++func TestDualProviderSessions(t *testing.T){cases:=[]struct{name string;messages []llm.Message;expert bool;count int}{{"chat",[]llm.Message{{Role:"system"},{Role:"user",Content:"спроси у чата, привет"}},false,2},{"expert continuation",[]llm.Message{{Role:"system"},{Role:"user",Content:"спроси у эксперта, 24 умножить на 18"},{Role:"assistant",Content:"432"},{Role:"user",Content:"прибавь десять"}},true,4},{"switch back",[]llm.Message{{Role:"system"},{Role:"user",Content:"спроси у эксперта, пример"},{Role:"assistant",Content:"ответ"},{Role:"user",Content:"спроси у чата, привет"}},false,2}};for _,c:=range cases{t.Run(c.name,func(t *testing.T){got,msg:=selectDual(c.messages);if got!=c.expert||len(msg)!=c.count{t.Fatalf("selected expert=%v messages=%d",got,len(msg))};if dualPrefix.MatchString(msg[len(msg)-1].Content){t.Fatal("prefix not stripped")}})}}
++
++func TestExpertAddressWithoutQuestion(t *testing.T){
++ d:=&dualCompleter{}
++ answer,_,err:=d.CompleteDialogue(context.Background(),[]llm.Message{{Role:"system"},{Role:"user",Content:"спроси у эксперта"}},false)
++ if err!=nil || answer!="Что хочешь спросить у эксперта?" { t.Fatalf("empty expert address: answer=%q err=%v",answer,err) }
++}
+diff --git a/cmd/quasar-bridge/main.go b/cmd/quasar-bridge/main.go
+index 567e93a..fe88d77 100644
+--- a/cmd/quasar-bridge/main.go
++++ b/cmd/quasar-bridge/main.go
+@@ -305,6 +305,7 @@ func main() {
+ 		engine.Music = tools
+ 		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls}
+ 	}
++	enableDualProvider(engine)
+ 	if err := engine.SetRouting(cfg.Routing); err != nil {
+ 		slog.Error("routing rejected", "error", err)
+ 		os.Exit(1)
+diff --git a/internal/bridge/engine.go b/internal/bridge/engine.go
+index 3246be3..f7cbb09 100644
+--- a/internal/bridge/engine.go
++++ b/internal/bridge/engine.go
+@@ -331,6 +331,16 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
+ 	if e.Playback != nil && playback.Command(text) != "" && e.Playback.Active(ctx) {
+ 		return RouteDecision{Route: "playback", Source: "playback"}
+ 	}
++	if continuation, nativeVoice := ctx.Value(voiceSessionTurnKey{}).(bool); nativeVoice && continuation {
++		switch dialogue.Normalize(text) {
++		case "стоп", "хватит", "отмена":
++			e.ResetVoiceSession(ctx)
++			return RouteDecision{Route: "yandex", Source: "voice_session_end"}
++		}
++		if len(snapshot.Messages) > 0 && snapshot.Route == "llm" {
++			return RouteDecision{Route: "llm", Source: "voice_session"}
++		}
++	}
+ 	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
+ 	if d, ok := p.match(text, wakewordTag); ok {
+ 		if d.Route == "llm" && e.Music != nil && e.Music.CanStartMusic(text) {
+@@ -338,6 +348,9 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
+ 		}
+ 		return d
+ 	}
++	if _, nativeVoice := ctx.Value(voiceSessionTurnKey{}).(bool); nativeVoice {
++		return RouteDecision{Route: "yandex", Source: "voice_session_default"}
++	}
+ 	if len(snapshot.Messages) > 0 && (awaitingHomeReply || dialogue.IsFollowup(text)) {
+ 		return RouteDecision{Route: snapshot.Route, Source: "dialogue"}
+ 	}
+diff --git a/internal/bridge/native.go b/internal/bridge/native.go
+index 543f9d7..c1bf071 100644
+--- a/internal/bridge/native.go
++++ b/internal/bridge/native.go
+@@ -172,6 +172,11 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
+ 		if tag := req.GetEventSource().GetId(); e.GetVoiceInput() != nil && tag != "" {
+ 			pctx = context.WithValue(pctx, wakewordTagKey{}, tag)
+ 		}
++		if e.GetVoiceInput() != nil {
++			activation := int32(req.GetEventSource().GetEvent())
++			pctx = withVoiceTurn(pctx, activation)
++			slog.Info("native_voice_session", "request", requestTag(id), "activation", activation, "auto_listen", isVoiceContinuation(activation), "dialog_tag", requestTag(req.GetHeader().GetDialogId()), "sequence", req.GetHeader().GetSequenceNumber())
++		}
+ 		pctx = reply.WithPolicy(pctx)
+ 		playerState := nativePlaybackState(req)
+ 		pctx = sound.WithPlaybackState(pctx, playerState)
+@@ -197,6 +202,11 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
+ 			cancel()
+ 			return errors.New("too many pending native requests")
+ 		}
++		if continuation, nativeVoice := p.ctx.Value(voiceSessionTurnKey{}).(bool); nativeVoice && !continuation {
++			if resetter, ok := n.resolver.(interface{ ResetVoiceSession(context.Context) }); ok {
++				resetter.ResetVoiceSession(p.ctx)
++			}
++		}
+ 		if preparer, ok := n.resolver.(interface {
+ 			Prepare(context.Context) context.Context
+ 		}); ok {
+@@ -586,7 +596,9 @@ func (n *Native) maybeResolve(p *nativeRequest) {
+ 			if routed, ok := n.resolver.(RoutedResolver); ok {
+ 				decision := routed.Decide(p.ctx, text)
+ 				n.mu.Lock()
+-				p.listenOnStreamStart = decision.Source == "dialogue_retry"
++				// Streaming TTS schedules post-answer listening from its initial
++				// envelope. LLM conversations need it as well as dialogue retries.
++				p.listenOnStreamStart = decision.Source == "dialogue_retry" || decision.Route == "llm"
+ 				n.mu.Unlock()
+ 				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source)
+ 				stop := func() {}
+@@ -622,6 +634,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
+ 				slog.Warn("native_music_failed", "request", requestTag(p.id), "error", err)
+ 				result.Answer = "Не удалось включить музыку с этой страницы."
+ 			} else {
++				slog.Warn("native_llm_failed", "request", requestTag(p.id), "error_type", fmt.Sprintf("%T", err))
+ 				result.Route = "llm"
+ 				result.Answer = "Сейчас не получилось получить ответ локальной модели."
+ 			}
+diff --git a/internal/bridge/progress.go b/internal/bridge/progress.go
+index ed72aaf..2567530 100644
+--- a/internal/bridge/progress.go
++++ b/internal/bridge/progress.go
+@@ -93,7 +93,7 @@ func (p *nativeRequest) applicationID() string {
+ func (n *Native) beginDeferred(p *nativeRequest) error {
+ 	r := &response.TAliceResponseProto{Header: &response.TAliceResponseProto_THeader{RequestId: new(p.applicationID()), ResponseId: new(p.responseID), DialogId: new(p.request.GetHeader().GetDialogId()), SequenceNumber: new(p.request.GetHeader().GetSequenceNumber())}, VoiceResponse: &response.TAliceResponseProto_TVoiceResponse{HasVoiceResponse: true, OutputSpeech: &response.TAliceResponseProto_TVoiceResponse_TOutputSpeech{Text: new("")}}, Response: &response.TAliceResponseProto_TResponse{IsStreaming: true, Directives: []*directive.TDirective{{Type: "client_action", Name: "tts_play_placeholder"}}}}
+ 	// Station schedules post-speech listening from the initial stream envelope.
+-	// Only retry is guaranteed informational; other routes may start silent media.
++	// Request it for conversational routes; keepalive chunks never reopen the mic.
+ 	r.VoiceResponse.ShouldListen = n.ShouldListen && p.listenOnStreamStart && reply.ListeningAllowed(p.ctx)
+ 	m := &server.TServerMessage{Message: &server.TServerMessage_Event{Event: &server.TServerMessage_TEvent{Header: &header.TEventHeader{MessageId: newID(), RefMessageId: p.id}, Event: &server.TServerMessage_TEvent_AliceResponse{AliceResponse: r}}}}
+ 	b, err := (wire.Frame{Server: m, Prefix: []byte("AAPI")}).Marshal()
+diff --git a/internal/bridge/progress_test.go b/internal/bridge/progress_test.go
+index 620eba5..dbb93f7 100644
+--- a/internal/bridge/progress_test.go
++++ b/internal/bridge/progress_test.go
+@@ -17,11 +17,51 @@ import (
+ 	client "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/client"
+ 	server "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/server"
+ 	"google.golang.org/protobuf/encoding/protowire"
++	"quasarbridge/internal/reply"
+ 	"quasarbridge/internal/wire"
+ )
+ 
+ type delayedRoute struct{ release <-chan struct{} }
+ 
++func TestProgressStartListeningPolicy(t *testing.T) {
++	for _, tc := range []struct {
++		name                                      string
++		enabled, conversational, suppressed, want bool
++	}{
++		{"conversation", true, true, false, true},
++		{"disabled", false, true, false, false},
++		{"suppressed", true, true, true, false},
++		{"non_conversational", true, false, false, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			ctx := reply.WithPolicy(t.Context())
++			if tc.suppressed {
++				reply.SuppressListening(ctx)
++			}
++			var sent []wire.Frame
++			n := NewNative(ctx, func(context.Context, websocket.MessageType, []byte) error { return nil }, func(_ context.Context, _ websocket.MessageType, b []byte) error {
++				sent = append(sent, wire.Decode(b, wire.ServerToClient))
++				return nil
++			}, nil)
++			defer n.Close()
++			n.ShouldListen = tc.enabled
++			p := &nativeRequest{ctx: ctx, id: "policy-request", request: &request.TAliceRequestProto{}, responseID: "policy-response", ttsID: "policy-tts", listenOnStreamStart: tc.conversational}
++			if err := n.beginDeferred(p); err != nil {
++				t.Fatal(err)
++			}
++			if len(sent) < 2 {
++				t.Fatal("missing initial envelope and keepalive")
++			}
++			if got := sent[0].Server.GetEvent().GetAliceResponse().GetVoiceResponse().GetShouldListen(); got != tc.want {
++				t.Fatalf("initial should_listen=%v, want %v", got, tc.want)
++			}
++			if sent[1].Server.GetEvent().GetDeferredAliceResponse().GetBaseResponse().GetShouldListen() {
++				t.Fatal("keepalive reopened microphone before final answer")
++			}
++		})
++	}
++}
++
+ func (d delayedRoute) Decide(context.Context, string) RouteDecision {
+ 	return RouteDecision{Route: "llm"}
+ }
+@@ -87,8 +127,10 @@ func testSlowLocalRequest(t *testing.T, finalStream uint32, omitID, voice, shoul
+ 	if initial.Kind() != "AliceResponse" || !initial.Server.GetEvent().GetAliceResponse().GetResponse().GetIsStreaming() {
+ 		t.Fatal("missing initial streaming response")
+ 	}
+-	if initial.Server.GetEvent().GetAliceResponse().GetVoiceResponse().GetShouldListen() {
+-		t.Fatal("initial streaming response reopened listening")
++	// Station schedules listening after playback from the initial streaming
++	// envelope; the final deferred flag alone does not reopen the microphone.
++	if got := initial.Server.GetEvent().GetAliceResponse().GetVoiceResponse().GetShouldListen(); got != shouldListen {
++		t.Fatalf("initial streaming response should_listen=%v, want %v", got, shouldListen)
+ 	}
+ 	part := next().Server.GetEvent().GetDeferredAliceResponse()
+ 	if part == nil || part.GetIsLast() || part.GetRequestId() != "application-request" || part.GetBaseResponse().GetText() != "" {
+diff --git a/internal/bridge/voice_session.go b/internal/bridge/voice_session.go
+new file mode 100644
+index 0000000..b04af60
+--- /dev/null
++++ b/internal/bridge/voice_session.go
+@@ -0,0 +1,7 @@
++package bridge
++import "context"
++// voiceSessionTurnKey is populated only from native activation metadata, never ASR text.
++type voiceSessionTurnKey struct{}
++func isVoiceContinuation(event int32) bool { return event==4 || event==23 }
++func withVoiceTurn(ctx context.Context, event int32) context.Context { return context.WithValue(ctx, voiceSessionTurnKey{}, isVoiceContinuation(event)) }
++func (e *Engine) ResetVoiceSession(ctx context.Context) { e.dialogue().Reset(ctx) }
+diff --git a/internal/bridge/voice_session_test.go b/internal/bridge/voice_session_test.go
+new file mode 100644
+index 0000000..dddf63d
+--- /dev/null
++++ b/internal/bridge/voice_session_test.go
+@@ -0,0 +1,16 @@
++package bridge
++import("context";"testing";"quasarbridge/internal/dialogue")
++func TestVoiceActivationSessionBoundaries(t *testing.T){
++ for _,v:=range []struct{event int32; continuation bool}{{1,false},{4,true},{23,true},{0,false},{5,false}} {if isVoiceContinuation(v.event)!=v.continuation{t.Fatalf("activation %d",v.event)}}
++ cfg:=DefaultRoutingConfig();cfg.DefaultRoute="yandex";off:=false;cfg.Classifier.Enabled=&off;cfg.Rules=[]RoutingRule{{Name:"ask_chat",Route:"llm",Match:RoutingMatch{StartsWithAny:[]string{"спроси у чата"}}},{Name:"weather",Route:"yandex",Match:RoutingMatch{ContainsAny:[]string{"погода"}}}}
++ e:=&Engine{Dialogue:dialogue.New(dialogue.DefaultConfig())};if err:=e.SetRouting(cfg);err!=nil{t.Fatal(err)}
++ base:=dialogue.WithSpeaker(context.Background(),"one-device")
++ fresh:=withVoiceTurn(base,1);e.ResetVoiceSession(fresh)
++ if d:=e.Decide(fresh,"Ты кто?");d.Route!="yandex" {t.Fatalf("new wake must default Alice: %+v",d)}
++ if d:=e.Decide(fresh,"спроси у чата, ты кто?");d.Route!="llm"{t.Fatal(d)}
++ _,ticket:=e.Dialogue.Begin(base);if !e.Dialogue.Commit(base,ticket,"ты кто?","Я ChatGPT",false){t.Fatal("seed")}
++ for _,q:=range []string{"Какая версия?","Какая погода?"}{d:=e.Decide(withVoiceTurn(base,4),q);if d.Route!="llm"||d.Source!="voice_session"{t.Fatalf("same illuminated session must stay ChatGPT: %+v",d)}}
++ e.ResetVoiceSession(fresh)
++ if d:=e.Decide(fresh,"Ты кто?");d.Route!="yandex"{t.Fatalf("new illuminated session leaked old ChatGPT: %+v",d)}
++ if d:=e.Decide(withVoiceTurn(base,4),"Почему?");d.Route!="yandex"{t.Fatalf("Alice-only session hijacked: %+v",d)}
++}

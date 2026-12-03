@@ -1,0 +1,84 @@
+"""Portable settings; local secrets are encrypted, never returned by the state API."""
+import base64,copy,ctypes,json,os,shutil,subprocess
+from pathlib import Path
+import paramiko
+from core import save,require,validate_host,WizardError
+
+def protect(value):
+    if not value:return ''
+    require(os.name=='nt','Сохранение пароля поддерживается через Windows DPAPI. На другой ОС используйте SSH-ключ.')
+    class Blob(ctypes.Structure):_fields_=[('size',ctypes.c_uint32),('data',ctypes.POINTER(ctypes.c_ubyte))]
+    raw=value.encode();buf=ctypes.create_string_buffer(raw);source=Blob(len(raw),ctypes.cast(buf,ctypes.POINTER(ctypes.c_ubyte)));dest=Blob()
+    require(ctypes.windll.crypt32.CryptProtectData(ctypes.byref(source),'Station Wizard',None,None,None,1,ctypes.byref(dest)),'Не удалось защитить пароль Windows DPAPI.')
+    try:return 'dpapi:'+base64.b64encode(ctypes.string_at(dest.data,dest.size)).decode()
+    finally:ctypes.windll.kernel32.LocalFree(dest.data)
+
+def unprotect(value):
+    if not value:return ''
+    require(value.startswith('dpapi:') and os.name=='nt','Пароль зашифрован для другой ОС/учётной записи; введите его заново.')
+    class Blob(ctypes.Structure):_fields_=[('size',ctypes.c_uint32),('data',ctypes.POINTER(ctypes.c_ubyte))]
+    raw=base64.b64decode(value[6:]);buf=ctypes.create_string_buffer(raw);source=Blob(len(raw),ctypes.cast(buf,ctypes.POINTER(ctypes.c_ubyte)));dest=Blob()
+    require(ctypes.windll.crypt32.CryptUnprotectData(ctypes.byref(source),None,None,None,None,1,ctypes.byref(dest)),'Windows не смог расшифровать пароль; введите его заново.')
+    try:return ctypes.string_at(dest.data,dest.size).decode()
+    finally:ctypes.windll.kernel32.LocalFree(dest.data)
+
+class Configuration:
+    def __init__(self,private,path=None):
+        self.root=Path(private);self.path=Path(path) if path else self.root/'config.json'
+        self.data={'schema':1,'adb':shutil.which('adb') or str(self.root/'tools/platform-tools/adb.exe'),'default_ssh':{'port':2222,'username':'root','key':'','known_hosts':''},'router':{'address':'','login':'root','password_protected':'','known_hosts':'','key':''},'chatgpt':{'model':'gpt-6-luna','reasoning':'high'},'profiles':{}}
+        if self.path.exists():self.merge(json.loads(self.path.read_text(encoding='utf-8-sig')))
+        else:
+            for filename in ['settings.json','profiles.json']:
+                p=self.root/filename
+                if p.exists():
+                    legacy=json.loads(p.read_text(encoding='utf-8'));self.merge({'profiles':legacy} if filename=='profiles.json' else legacy)
+        self.autofill();self.write()
+    def merge(self,data):
+        draft=object.__new__(Configuration);draft.data=copy.deepcopy(self.data);draft._merge(data)
+        self.data.clear();self.data.update(draft.data)
+    def _merge(self,data):
+        require(isinstance(data,dict),'Конфигурация должна быть JSON-объектом.')
+        for key in ['adb','default_ssh','router','chatgpt','profiles','bridge_build']:
+            if key not in data:continue
+            if key=='adb':self.data[key]=str(data[key]);continue
+            require(isinstance(data[key],dict),'Неверная секция конфигурации: '+key)
+            incoming=copy.deepcopy(data[key])
+            if key=='router' and 'password' in incoming:incoming['password_protected']=protect(str(incoming.pop('password')))
+            if key=='profiles':
+                for host,p in incoming.items():
+                    validate_host(host);require(isinstance(p,dict),'Неверный профиль.');incoming[host]={k:v for k,v in p.items() if k in ['name','host','port','username','key','known_hosts','alias','device_id','model_id','wifi_mac']};incoming[host]['host']=host
+            if key=='bridge_build':
+                require(set(incoming)<=set(['go_path','module_cache']) and all(isinstance(v,str) for v in incoming.values()),'Неверные настройки сборки Bridge.')
+            self.data.setdefault(key,{}).update(incoming)
+        router=self.data['router']
+        if router.get('address'):validate_host(router['address'])
+        if self.data['default_ssh'].get('port'):require(1<=int(self.data['default_ssh']['port'])<=65535,'Неверный SSH-порт.')
+    def write(self):
+        save(self.path,self.data)
+        if os.name=='nt':
+            who=subprocess.check_output(['whoami'],text=True).strip();r=subprocess.run(['icacls',str(self.path),'/inheritance:r','/grant:r',who+':F'],capture_output=True);require(r.returncode==0,'Не удалось защитить файл конфигурации Windows ACL.')
+        else:self.path.chmod(0o600)
+    def public(self):
+        result=copy.deepcopy(self.data);r=result['router'];r['password_saved']=bool(r.pop('password_protected',''));return result
+    def export(self):
+        result=self.public();result['router'].pop('password_saved',None);return result
+    def autofill(self):
+        defaults=self.data['default_ssh'];ssh=Path.home()/'.ssh'
+        for key,path in [('key',ssh/'id_ed25519'),('known_hosts',ssh/'known_hosts')]:
+            if not defaults.get(key) and path.is_file():defaults[key]=str(path)
+        for p in self.data['profiles'].values():
+            for key in ['key','known_hosts']:
+                if not defaults.get(key) and Path(p.get(key,'')).is_file():defaults[key]=p[key]
+        source=ssh/'config'
+        if source.exists():
+            cfg=paramiko.SSHConfig.from_path(str(source));self.ssh_config=cfg
+            for alias in cfg.get_hostnames():
+                if '*' in alias or '?' in alias:continue
+                p=cfg.lookup(alias);host=p.get('hostname',alias)
+                try:validate_host(host)
+                except WizardError:continue
+                if str(p.get('port','22'))!='2222':continue
+                known=p.get('userknownhostsfile') or defaults['known_hosts'];known=known[0] if isinstance(known,list) else known
+                self.data['profiles'].setdefault(host,{'name':alias,'host':host,'port':int(p['port']),'username':p.get('user','root'),'alias':p.get('hostkeyalias',alias),'key':os.path.expanduser((p.get('identityfile') or [defaults['key']])[0]),'known_hosts':os.path.expanduser(known),'device_id':''})
+    def suggest(self,host,name=''):
+        d=self.data['default_ssh'];return {'host':validate_host(host),'name':name or host,'device_id':'','alias':'','port':int(d.get('port',2222)),'username':d.get('username','root'),'key':os.path.expandvars(os.path.expanduser(d.get('key',''))),'known_hosts':os.path.expandvars(os.path.expanduser(d.get('known_hosts','')))}

@@ -1,0 +1,40 @@
+#!/bin/sh
+# Prepared only: key authentication required. Install only in the reviewed root stage.
+DB=/data/opt/bin/dropbear
+KEYGEN=/data/opt/bin/dropbearkey
+DIR=/data/opt/etc/dropbear
+HK=$DIR/hk_ed25519
+PID=$DIR/dropbear.pid
+LOG=$DIR/dropbear.log
+start() {
+    [ -x "$DB" ] && [ -x "$KEYGEN" ] || return 1
+    [ -s /root/.ssh/authorized_keys ] || return 1
+    umask 077
+    mkdir -p "$DIR" || return 1
+    [ -s "$HK" ] || "$KEYGEN" -t ed25519 -f "$HK" >>"$LOG" 2>&1 || return 1
+    if [ -s "$PID" ]; then
+        read oldpid < "$PID"
+        case "$oldpid" in ''|*[!0-9]*) return 1;; esac
+        if kill -0 "$oldpid" 2>/dev/null && [ "$(readlink /proc/$oldpid/exe)" = "$(readlink -f "$DB")" ]; then
+            return 0
+        fi
+        # A PID reused by another process is stale; never signal that process.
+        rm -f "$PID"
+    fi
+    "$DB" -s -r "$HK" -p 2222 -P "$PID" >>"$LOG" 2>&1 </dev/null
+}
+stop() {
+    [ -s "$PID" ] || return 0
+    read oldpid < "$PID"
+    case "$oldpid" in ''|*[!0-9]*) return 1;; esac
+    kill -0 "$oldpid" 2>/dev/null || return 0
+    [ "$(readlink /proc/$oldpid/exe)" = "$(readlink -f "$DB")" ] || return 1
+    kill "$oldpid" || return 1
+    count=0
+    while kill -0 "$oldpid" 2>/dev/null; do
+        [ "$count" -lt 5 ] || return 1
+        sleep 1
+        count=$((count + 1))
+    done
+}
+case "$1" in start) start;; stop) stop;; restart) stop && start;; *) exit 1;; esac

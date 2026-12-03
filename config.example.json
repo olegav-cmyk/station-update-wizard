@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "adb": "",
+  "default_ssh": {
+    "port": 2222,
+    "username": "root",
+    "key": "%USERPROFILE%/.ssh/id_ed25519",
+    "known_hosts": "%USERPROFILE%/.ssh/known_hosts"
+  },
+  "router": {
+    "address": "",
+    "login": "root"
+  },
+  "chatgpt": {
+    "model": "gpt-6-luna",
+    "reasoning": "high"
+  },
+  "profiles": {},
+  "bridge_build": {
+    "go_path": "",
+    "module_cache": ""
+  }
+}
