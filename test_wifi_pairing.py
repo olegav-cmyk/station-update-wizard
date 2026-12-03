@@ -94,4 +94,26 @@ class WifiTests(unittest.TestCase):
                 with self.assertRaises(WizardError):m.connect(P['host'],'Home','password','192.168.1.0/24')
             self.assertEqual(m.public()[P['host']]['status'],'error');self.assertFalse(list(Path(tmp).rglob('*.wav')));audio.PlaySound.assert_called_with(None,0)
 
+    def test_elapsed_time_never_repeats_sound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app=Mock();app.private=Path(tmp);app.coordinator.profiles={P['host']:P};m=w.WifiManager(app);audio=Mock(SND_FILENAME=1);found={'host':P['host'],'evidence':'MAC','ssid_verified':False}
+            with patch.object(w,'observe',side_effect=[None,None,None,found]),patch.object(w.time,'monotonic',side_effect=[0,25,50,75]),patch.object(w.time,'sleep'),patch.dict(sys.modules,{'winsound':audio}):m.connect(P['host'],'Home','password','192.168.1.0/24')
+            plays=[c for c in audio.PlaySound.call_args_list if c.args[0] is not None];self.assertEqual(len(plays),1);self.assertEqual(plays[0].args[1],1)
+    def test_manual_repeat_during_account_wait_gets_fresh_code_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app=Mock();app.private=Path(tmp);app.coordinator.profiles={P['host']:P};m=w.WifiManager(app);m._account=Mock();m._account.issue_code.side_effect=['first-code','second-code'];audio=Mock(SND_FILENAME=1);found={'host':P['host'],'evidence':'MAC','ssid_verified':False}
+            def verify(*args):
+                if m.sessions[P['host']].get('attempts')==1:m.repeat(P['host']);return False
+                return True
+            m._account.verify.side_effect=verify
+            with patch.object(w,'observe',return_value=found),patch.object(w.time,'sleep'),patch.object(w,'make_wave') as wave,patch.dict(sys.modules,{'winsound':audio}):m.connect(P['host'],'Home','password','192.168.1.0/24',bind_account=True)
+            self.assertEqual([c.args[-1] for c in wave.call_args_list],['first-code','second-code']);self.assertEqual(len([c for c in audio.PlaySound.call_args_list if c.args[0] is not None]),2);self.assertNotIn('repeat',str(m.public()));self.assertTrue(m.public()[P['host']]['account_bound'])
+    def test_repeat_refuses_sending_finished_and_duplicate_requests(self):
+        m=w.WifiManager(Mock())
+        for status in ['sending','connected','error']:
+            m.sessions[P['host']]={'status':status}
+            with self.assertRaises(WizardError):m.repeat(P['host'])
+        m.sessions[P['host']]={'status':'waiting'};m.repeat(P['host'])
+        with self.assertRaises(WizardError):m.repeat(P['host'])
+
 if __name__=='__main__':unittest.main()

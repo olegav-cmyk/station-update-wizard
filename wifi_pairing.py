@@ -76,7 +76,12 @@ class WifiManager:
             from setup_account import SetupAccount
             self._account=SetupAccount(self.app.private)
         return self._account
-    def public(self):return {h:{k:v for k,v in s.items() if k!='cancel'} for h,s in self.sessions.items()}
+    def public(self):return {h:{k:v for k,v in s.items() if k not in ['cancel','repeat']} for h,s in self.sessions.items()}
+    def repeat(self,host):
+        session=self.sessions.get(host,{})
+        require(session.get('status') in ['waiting','verifying_account'] and not session.get('cancel'),'Повтор доступен после окончания звука, пока мастер ждёт результат.')
+        require(not session.get('repeat'),'Повтор уже запрошен; дождитесь передачи.')
+        session['repeat']=True
     def check(self,host,ssid,cidr):
         profile=self.target(host);found=observe(profile,ssid,cidr)
         if found:self.finish(host,ssid,found,already=True)
@@ -100,38 +105,42 @@ class WifiManager:
         require(isinstance(password,str) and 8<=len(password.encode())<=63,'Укажите пароль WPA/WPA2 длиной 8–63 байта.')
         require(isinstance(bind_account,bool),'Неверный режим привязки аккаунта.')
         if bind_account:self.account.master()
-        found=observe(profile,ssid,cidr)
+        found=None if bind_account else observe(profile,ssid,cidr)
         if not bind_account and found and found.get('ssid_verified'):self.finish(host,ssid,found,already=True);return
         require(os.name=='nt','Воспроизведение кода этой версией поддерживается на Windows.')
         folder=self.app.private/'wifi-pairing'/uuid.uuid4().hex;folder.mkdir(parents=True);path=folder/'credentials.PRIVATE.wav'
         session={'status':'sending','ssid':ssid,'message':'Передача звукового кода. Поднесите динамик ПК к Станции в режиме настройки.','cancel':False};self.sessions[host]=session
         import winsound
         try:
-            started=time.time()
-            def prepare_sound():make_wave(ssid,password,path,gain,preroll,self.account.issue_code() if bind_account else None)
-            prepare_sound();self.app.event('wifi',{'host':host,'message':session['message']})
-            winsound.PlaySound(str(path),winsound.SND_FILENAME|winsound.SND_ASYNC)
-            deadline=time.monotonic()+90;next_sound=time.monotonic()+20;plays=1
+            def transmit():
+                session.update(status='sending',message='Передача одной попытки по нажатию кнопки. Автоматических повторов нет.')
+                make_wave(ssid,password,path,gain,preroll,self.account.issue_code() if bind_account else None)
+                started=time.time();self.app.event('wifi',{'host':host,'message':session['message']})
+                require(not session.get('cancel'),'Передача отменена.')
+                winsound.PlaySound(str(path),winsound.SND_FILENAME)
+                path.unlink(missing_ok=True)
+                session.update(status='waiting',attempts=session.get('attempts',0)+1,message='Звук передан. Дождитесь сообщения колонки. Если нужно, нажмите «Передать звук ещё раз»; сам мастер повтор не запустит.')
+                self.app.event('wifi',{'host':host,'message':session['message']});return started
+            started=transmit();deadline=time.monotonic()+300
             while time.monotonic()<deadline:
                 require(not session.get('cancel'),'Настройка Wi-Fi остановлена. Повторное подключение не запускается.')
+                if session.pop('repeat',False):started=transmit();deadline=time.monotonic()+300
                 found=observe(profile,ssid,cidr)
+                if session.get('repeat'):continue
                 if found:
                     if bind_account:
-                        session.update(status='verifying_account',message='LAN найдена. Проверяем в аккаунте Яндекса точный device_id и свежие сведения о Wi-Fi…')
-                        self.app.event('wifi',{'host':host,'message':session['message']});verify_until=time.monotonic()+90
+                        session.update(status='verifying_account',message='LAN найдена. Ждём подтверждения аккаунта. Дождитесь сообщения колонки; при ошибке нажмите «Передать звук ещё раз».')
+                        self.app.event('wifi',{'host':host,'message':session['message']});verify_until=time.monotonic()+300
                         while time.monotonic()<verify_until:
                             require(not session.get('cancel'),'Проверка привязки отменена; наличие LAN не означает успешную привязку.')
+                            if session.get('repeat'):break
                             if self.account.verify(profile['device_id'],ssid,found['host'],started):self.finish(host,ssid,found,account_bound=True);return
-                            time.sleep(3)
+                            time.sleep(1)
+                        if session.get('repeat'):continue
                         raise WizardError('LAN работает, но свежая привязка к аккаунту Яндекса не подтверждена. Наличие IP не засчитано как полная настройка.')
                     self.finish(host,ssid,found);return
-                session.update(status='waiting',message='Ждём выбранную Станцию в сети: проверяем её device_id или сохранённый MAC.')
-                self.app.event('wifi',{'host':host,'message':session['message']})
-                if plays<3 and time.monotonic()>=next_sound:
-                    if bind_account:prepare_sound()
-                    winsound.PlaySound(str(path),winsound.SND_FILENAME|winsound.SND_ASYNC);plays+=1;next_sound=time.monotonic()+20
                 time.sleep(1)
-            raise WizardError('За 90 секунд появление выбранной Станции в сети не подтверждено. Проверьте режим настройки, пароль и динамик ПК. Успех не засчитан.')
+            raise WizardError('За 5 минут появление выбранной Станции в сети не подтверждено. Нажмите передачу заново, когда колонка будет готова. Автоматических повторов нет.')
         except Exception as error:
             session.update(status='error',message=str(error) if isinstance(error,WizardError) else 'Не удалось передать звуковой код или проверить сеть.');raise
         finally:
