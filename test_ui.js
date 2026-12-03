@@ -68,7 +68,7 @@ assert.match(document.getElementById('root-actions').text,/Разрешить п
 assert.match(document.getElementById('root-actions').text,/Закрепление SSH станет доступно/);
 run("document.getElementById('root-confirm').value='typed';state.root_sessions[selectedHost].last_station_request=99;renderRoot(device())");assert.equal(document.getElementById('root-confirm').value,'typed');
 // Account login and activation mode remain visible in the station card.
-run("state.busy=false;state.wifi_account={status:'waiting_login',url:'https://ya.ru/device',user_code:'ABCD-1234',message:'Confirm login'};renderWifiAccount()");
+run("state.busy=false;state.wifi_account={status:'waiting_login',url:'https://ya.ru/device',user_code:'ABCD-1234',remaining_seconds:120,message:'Confirm login'};renderWifiAccount()");
 assert.match(document.getElementById('wifi-account').text,/ABCD-1234/);
 assert.match(document.getElementById('wifi-account').text,/Отменить вход/);
 assert.equal(document.getElementById('wifi-account').querySelector('a').href,'https://ya.ru/device');
@@ -76,4 +76,10 @@ run("document.getElementById('wifi-bind-account').checked=true;renderWifi(device
 run("state.wifi_account={status:'authorized',saved:true,message:'Authorized'};renderWifi(device())");assert.equal(document.getElementById('wifi-connect').disabled,false);
 assert.doesNotMatch(document.getElementById('wifi-account').text,/ABCD-1234/);
 assert.match(document.getElementById('wifi-account').text,/Удалить сохранённый вход/);
+assert.match(document.getElementById('wifi-account').text,/Удалить сохранённый вход/);
+run("state.wifi_account={status:'waiting_login',user_code:'CURRENT-CODE',remaining_seconds:61,url:'https://ya.ru/device',message:'Confirm login'};renderWifiAccount()");
+assert.match(document.getElementById('wifi-account').text,/1:01/);assert.match(document.getElementById('wifi-account').text,/Скопировать код/);assert.match(document.getElementById('wifi-account').text,/Получить новый код/);
+const sameCopyButton=document.getElementById('wifi-account').querySelector('button');run("state.wifi_account.remaining_seconds=60;renderWifiAccount()");assert.equal(document.getElementById('wifi-account').querySelector('button'),sameCopyButton);assert.match(document.getElementById('wifi-account').text,/1:00/);
+run("state.wifi_account={status:'expired',message:'Срок кода истёк'};renderWifiAccount()");
+assert.doesNotMatch(document.getElementById('wifi-account').text,/CURRENT-CODE/);assert.equal(document.getElementById('wifi-account').querySelector('a'),null);assert.match(document.getElementById('wifi-account').text,/Получить новый код/);
 (async()=>{run("document.getElementById('station-dialog').open=true");await run("action('update-station',{host:selectedHost})");assert.match(box.text,/offline/);context.fetch=async()=>({ok:true,json:async()=>({version:'0.5.0'})});await run('poll()');assert.match(document.getElementById('status').textContent,/run-wizard/);assert.equal(await run("action('install-application',{host:selectedHost,application:'deepseek'})"),false);console.log(uiChecks+' UI assertions passed')})().catch(error=>{console.error(error);process.exitCode=1});

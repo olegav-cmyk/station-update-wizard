@@ -49,40 +49,63 @@ def binding_matches(item,device_id,ssid,host,started):
     network=item.get('networkInfo') or {};stamp=network.get('ts')
     return item.get('id')==device_id and network.get('wifi_ssid')==ssid and host in (network.get('ip_addresses') or []) and isinstance(stamp,(int,float)) and stamp>=started
 
+class LoginExpired(WizardError):pass
+
 class SetupAccount:
     def __init__(self,private):
-        self.path=Path(private)/'setup-account.PRIVATE.json';self.cancel=threading.Event();self.oauth='';self.oauth_until=0
+        self.path=Path(private)/'setup-account.PRIVATE.json';self.cancel=threading.Event();self.renew=threading.Event();self.oauth='';self.oauth_until=0
         self.saved=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
         self.state={'status':'authorized' if self.saved.get('token_protected') else 'idle','message':'Аккаунт для звуковой настройки сохранён.' if self.saved else 'Для полной настройки войдите в Яндекс. Режим «Только Wi-Fi» работает без входа.'}
-    def public(self):return {**self.state,'login':self.saved.get('login',''),'saved':bool(self.saved.get('token_protected'))}
+    def public(self):
+        state=dict(self.state);valid=bool(self.saved.get('token_protected')) and (not self.saved.get('expires_at') or self.saved['expires_at']>time.time())
+        if state.get('status')=='waiting_login':
+            state['remaining_seconds']=max(0,int(state['expires_at']-time.time()))
+            if not state['remaining_seconds']:
+                state={'status':'expired','message':'Срок кода истёк. Нажмите «Получить новый код»; старый код больше не используйте.'}
+        elif state.get('status')=='authorized' and not valid:state={'status':'expired','message':'Срок сохранённого входа истёк. Войдите в Яндекс заново.'}
+        return {**state,'login':self.saved.get('login',''),'saved':valid}
+    def request_new_code(self):
+        self.renew.set();self.state={'status':'starting','message':'Получаем новый код. Предыдущий код больше не используйте.'}
     def master(self):
         require(self.saved.get('token_protected'),'Сначала войдите в Яндекс для настройки колонки.')
         require(not self.saved.get('expires_at') or self.saved['expires_at']>time.time(),'Срок входа в Яндекс истёк. Войдите заново.')
         return unprotect(self.saved['token_protected'])
     def login(self):
-        self.cancel.clear();self.state={'status':'starting','message':'Получение кода входа Яндекса…'}
+        self.cancel.clear();self.renew.clear()
         try:
-            data=request(DEVICE,{'client_id':AM['client_id'],'device_id':secrets.token_hex(10),'device_name':'Station Update Wizard'})
-            code=data.get('device_code');user=data.get('user_code');url=data.get('verification_url');parsed=urllib.parse.urlsplit(url or '')
-            require(isinstance(code,str) and code and isinstance(user,str) and re.fullmatch('[A-Za-z0-9-]{4,32}',user),'Яндекс не выдал код входа.')
-            require(parsed.scheme=='https' and parsed.hostname in ['ya.ru','oauth.yandex.ru'] and parsed.port in [None,443] and not parsed.username and not parsed.password,'Яндекс вернул неизвестную страницу входа.')
-            lifetime=min(900,max(1,int(data.get('expires_in',300))));interval=min(30,max(1,int(data.get('interval',5))));deadline=time.monotonic()+lifetime
-            self.state={'status':'waiting_login','message':'Откройте страницу Яндекса и подтвердите вход кодом '+user+'. Пароль в мастер не вводится.','url':url,'user_code':user,'expires_at':time.time()+lifetime}
-            while time.monotonic()<deadline:
-                require(not self.cancel.wait(interval),'Вход в Яндекс отменён.')
-                answer=request(TOKEN,{**AM,'grant_type':'device_code','code':code})
-                token=answer.get('access_token')
-                if isinstance(token,str) and token:
-                    lifetime=answer.get('expires_in');self.saved={'token_protected':protect(token),'expires_at':time.time()+float(lifetime) if lifetime else 0,'login':''};self.oauth='';save(self.path,self.saved)
-                    try:self.saved['login']=str(request(INFO,token=self.quasar_token()).get('login',''))[:128];save(self.path,self.saved)
-                    except WizardError:pass
-                    self.state={'status':'authorized','message':'Вход в Яндекс подтверждён. Теперь можно передать звуком настоящий код активации.'};return
-                if answer.get('error')=='authorization_pending':continue
-                if answer.get('error')=='slow_down':interval=min(30,interval+5);continue
-                raise WizardError('Вход не подтверждён или срок кода истёк. Запустите вход заново.')
-            raise WizardError('Время ожидания входа в Яндекс истекло.')
+            while not self._login_once():self.renew.clear()
+        except LoginExpired:
+            self.state={'status':'expired','message':'Срок кода истёк. Нажмите «Получить новый код»; старый код больше не используйте.'}
         except Exception as error:
             self.state={'status':'error','message':str(error) if isinstance(error,WizardError) else 'Вход в Яндекс не завершён.'};raise
+    def _login_once(self):
+        self.state={'status':'starting','message':'Получение кода входа Яндекса…'}
+        data=request(DEVICE,{'client_id':AM['client_id'],'device_id':secrets.token_hex(10),'device_name':'Station Update Wizard'})
+        code=data.get('device_code');user=data.get('user_code');url=data.get('verification_url');parsed=urllib.parse.urlsplit(url or '')
+        require(isinstance(code,str) and code and isinstance(user,str) and re.fullmatch('[A-Za-z0-9-]{4,32}',user),'Яндекс не выдал код входа.')
+        require(parsed.scheme=='https' and parsed.hostname in ['ya.ru','oauth.yandex.ru'] and parsed.port in [None,443] and not parsed.username and not parsed.password,'Яндекс вернул неизвестную страницу входа.')
+        lifetime=min(900,max(1,int(data.get('expires_in',300))));interval=min(30,max(1,int(data.get('interval',5))));deadline=time.monotonic()+lifetime
+        self.state={'status':'waiting_login','message':'Скопируйте код ниже, откройте страницу Яндекса и подтвердите вход в аккаунт владельца. Вернитесь в мастер: подтверждение появится автоматически.','url':url,'user_code':user,'expires_at':time.time()+lifetime}
+        while time.monotonic()<deadline:
+            require(not self.cancel.wait(interval),'Вход в Яндекс отменён.')
+            if self.renew.is_set():return False
+            if time.monotonic()>=deadline:raise LoginExpired()
+            try:answer=request(TOKEN,{**AM,'grant_type':'device_code','code':code})
+            except WizardError:
+                if time.monotonic()>=deadline:raise LoginExpired() from None
+                raise
+            if self.renew.is_set():return False
+            token=answer.get('access_token')
+            if isinstance(token,str) and token:
+                lifetime=answer.get('expires_in');self.saved={'token_protected':protect(token),'expires_at':time.time()+float(lifetime) if lifetime else 0,'login':''};self.oauth='';save(self.path,self.saved)
+                try:self.saved['login']=str(request(INFO,token=self.quasar_token()).get('login',''))[:128];save(self.path,self.saved)
+                except WizardError:pass
+                self.state={'status':'authorized','message':'Вход в Яндекс подтверждён. При звуковой настройке мастер сам получит код активации — вручную его вводить не нужно.'};return True
+            if answer.get('error')=='authorization_pending':continue
+            if answer.get('error')=='slow_down':interval=min(30,interval+5);continue
+            if answer.get('error')=='expired_token':raise LoginExpired()
+            raise WizardError('Яндекс не подтвердил вход. Нажмите «Получить новый код» и повторите подтверждение на странице Яндекса.')
+        raise LoginExpired()
     def issue_code(self):
         code=request(CODE,QUASAR,self.master()).get('code')
         require(isinstance(code,str) and bool(re.fullmatch(r'[A-Za-z0-9._-]{1,255}',code)),'Яндекс не выдал звуковой код активации. Звук не воспроизводился.')

@@ -58,4 +58,28 @@ class AccountTests(unittest.TestCase):
             with self.assertRaises(WizardError) as error:a.request(a.CODE,{},'secret')
         self.assertNotIn('private-token',str(error.exception));self.assertIn('403',str(error.exception))
 
+    def test_expired_login_hides_code_and_can_be_started_again(self):
+        responses=[self.device(),{'error':'expired_token'}]
+        with patch.object(a,'request',side_effect=responses),patch.object(self.account.cancel,'wait',return_value=False):self.account.login()
+        self.assertEqual(self.account.public()['status'],'expired');self.assertNotIn('user_code',self.account.public());self.assertNotIn('url',self.account.public());self.assertFalse(self.account.public()['saved'])
+    def test_public_hides_code_at_expiry_even_before_next_poll(self):
+        self.account.state={'status':'waiting_login','user_code':'OLD-CODE','url':'https://ya.ru/device','expires_at':time.time()-1}
+        public=self.account.public();self.assertEqual(public['status'],'expired');self.assertNotIn('OLD-CODE',json.dumps(public));self.assertIn('новый код',public['message'])
+    def test_saved_expired_account_is_not_marked_ready(self):
+        self.account.saved={'token_protected':'opaque','expires_at':time.time()-1};self.account.state={'status':'authorized'}
+        self.assertFalse(self.account.public()['saved']);self.assertEqual(self.account.public()['status'],'expired')
+    def test_renewal_uses_new_device_code_without_polling_old_one(self):
+        responses=[self.device(),self.device(device_code='new-private-device-code',user_code='NEW-CODE'),self.token(),{'access_token':'other'},{'login':'fixture'}]
+        waits=0
+        def tick(interval):
+            nonlocal waits
+            waits+=1
+            if waits==1:self.account.request_new_code()
+            return False
+        with patch.object(a,'request',side_effect=responses) as request,patch.object(self.account.cancel,'wait',side_effect=tick),patch.object(a,'protect',return_value='opaque'),patch.object(a,'unprotect',return_value='master'):self.account.login()
+        polls=[c for c in request.call_args_list if c.args[0]==a.TOKEN];self.assertEqual(len(polls),1);self.assertEqual(polls[0].args[1]['code'],'new-private-device-code');self.assertTrue(self.account.public()['saved'])
+    def test_deadline_is_checked_after_wait_before_token_request(self):
+        with patch.object(a,'request',return_value=self.device(expires_in=1)) as request,patch.object(a.time,'monotonic',side_effect=[100,100,102]),patch.object(self.account.cancel,'wait',return_value=False):self.account.login()
+        self.assertEqual(request.call_count,1);self.assertEqual(self.account.public()['status'],'expired')
+
 if __name__=='__main__':unittest.main()
