@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from core import WizardError
-from openwrt_dns import plan,restore_plan,batch,OpenWrtDNS,section,transaction
+from openwrt_dns import plan,restore_plan,batch,OpenWrtDNS,section,transaction,verify_staged
 from lifecycle import idle,RestartError
 
 HOST='192.168.7.25';PC='192.168.7.10';MAC='02:11:22:33:44:55'
@@ -100,7 +100,14 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual((folder/'dhcp.before.PRIVATE').read_bytes(),b'original config')
         self.assertIn('trap finish EXIT',script);self.assertIn('sha256sum /etc/config/dhcp',script)
         self.assertIn('test -z "$(uci changes dhcp)"',script);self.assertIn('pidof dnsmasq',script)
-        self.assertIn('/config -P /tmp/station-wizard-dns-',script)
+        self.assertNotIn(' -P ',script);self.assertIn('/overrides -t /tmp/station-wizard-dns-',script)
+        self.assertIn('/verify get dhcp.sw_host_',script);self.assertIn('test ! -s ',script)
+    def test_persisted_verification_precedes_live_copy(self):
+        changes=self.info['changes'];checks=verify_staged(changes,'uci -c /tmp/config -t /tmp/empty')
+        self.assertIn('/empty get dhcp.'+changes[0]['name']+'.mac',checks)
+        self.assertIn(MAC,checks);self.assertIn('6,'+PC,checks)
+        reverse=[{'name':c['name'],'before':c['after'],'after':None} for c in changes]
+        self.assertIn('then exit 1; fi',verify_staged(reverse,'uci'))
     def test_restore_no_changes_if_already_restored(self):
         self.m.sessions[HOST]={**self.info,'status':'restore_required'}
         router=SimpleNamespace(fingerprint='abc',config=lambda name:VALUES)

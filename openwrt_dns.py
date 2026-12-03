@@ -97,8 +97,10 @@ def transaction(router,changes,folder):
     before=router.run('cat /etc/config/dhcp');digest=hashlib.sha256(before).hexdigest();folder.mkdir(parents=True,exist_ok=True);(folder/'dhcp.before.PRIVATE').write_bytes(before)
     stage='/tmp/station-wizard-dns-'+uuid.uuid4().hex
     save(folder/'transaction.json',{'remote_stage':stage,'before_sha256':digest,'changes':changes})
-    router.run('set -eu; test -f /etc/config/dhcp; test ! -L /etc/config/dhcp; umask 077; mkdir '+stage+' '+stage+'/config '+stage+'/state; cp -p /etc/config/dhcp '+stage+'/before; cp -p /etc/config/dhcp '+stage+'/config/dhcp')
-    prefix='uci -c '+stage+'/config -P '+stage+'/state'
+    router.run('set -eu; test -f /etc/config/dhcp; test ! -L /etc/config/dhcp; umask 077; mkdir '+stage+' '+stage+'/config '+stage+'/state '+stage+'/verify '+stage+'/overrides; cp -p /etc/config/dhcp '+stage+'/before; cp -p /etc/config/dhcp '+stage+'/config/dhcp')
+    # -P intentionally disables commit in UCI; -t changes savedir without that flag.
+    prefix='uci -c '+stage+'/config -C '+stage+'/overrides -t '+stage+'/state'
+    fresh='uci -c '+stage+'/config -C '+stage+'/overrides -t '+stage+'/verify'
     script='''set -eu
 changed=0
 newsha=''
@@ -112,7 +114,8 @@ finish() {
  exit "$rc"
 }
 trap finish EXIT
-'''.replace('STAGE',stage)+batch(changes,prefix)+f'''
+'''.replace('STAGE',stage)+batch(changes,prefix)+verify_staged(changes,fresh)+f'''
+test ! -s {stage}/state/dhcp
 {prefix} export dhcp >/dev/null
 test -z "$(uci changes dhcp)"
 test "$(sha256sum /etc/config/dhcp | cut -d ' ' -f1)" = {digest}
@@ -132,6 +135,22 @@ echo DNS_CONFIG_APPLIED
     require(all(section(current.get(c['name']))==c['after'] for c in changes),'OpenWrt не подтвердил заданные секции DHCP. Используйте возврат настройки.')
     require(re.fullmatch('/tmp/station-wizard-dns-[0-9a-f]{32}',stage),'Неверный временный каталог.')
     router.run('test ! -L '+stage+' && rm -rf '+stage)
+
+def verify_staged(changes,prefix):
+    """Read persisted config using a separate empty savedir, never staged deltas."""
+    commands=[]
+    for change in changes:
+        key='dhcp.'+change['name'];after=change['after']
+        if after is None:
+            commands.append('if '+prefix+' -q get '+Q(key)+' >/dev/null; then exit 1; fi');continue
+        commands.append('test "$('+prefix+' get '+Q(key)+')" = '+Q(after['.type']))
+        for option,value in after.items():
+            if option=='.type':continue
+            expected=' '.join(map(str,value)) if isinstance(value,list) else str(value)
+            commands.append('test "$('+prefix+' get '+Q(key+'.'+option)+')" = '+Q(expected))
+        for option in set(change['before'] or {})-set(after):
+            if option!='.type':commands.append('if '+prefix+' -q get '+Q(key+'.'+option)+' >/dev/null; then exit 1; fi')
+    return '\n'.join(commands)+'\n'
 
 class OpenWrtDNS:
     def __init__(self,app):
