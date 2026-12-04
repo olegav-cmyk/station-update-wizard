@@ -55,7 +55,7 @@ class SetupAccount:
     def __init__(self,private):
         self.path=Path(private)/'setup-account.PRIVATE.json';self.cancel=threading.Event();self.renew=threading.Event();self.oauth='';self.oauth_until=0
         self.saved=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
-        self.state={'status':'authorized' if self.saved.get('token_protected') else 'idle','message':'Аккаунт для звуковой настройки сохранён.' if self.saved else 'Для полной настройки войдите в Яндекс. Режим «Только Wi-Fi» работает без входа.'}
+        self.state={'status':'authorized' if self.saved.get('token_protected') else 'idle','message':'Аккаунт для звуковой настройки сохранён.' if self.saved else 'Для звуковой настройки войдите в Яндекс: настоящий код активации обязателен.'}
     def public(self):
         state=dict(self.state);valid=bool(self.saved.get('token_protected')) and (not self.saved.get('expires_at') or self.saved['expires_at']>time.time())
         if state.get('status')=='waiting_login':

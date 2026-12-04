@@ -30,6 +30,12 @@ for exe in /proc/[0-9]*/exe; do
 done
 '''
 class WizardError(Exception):pass
+
+class ADBError(WizardError):
+    """A bounded, redacted diagnostic; command bodies and credentials are not public."""
+    def __init__(self,step,code,reason,retryable,diagnostic):
+        super().__init__('ADB: '+step+' — '+reason+(' (код '+str(code)+')' if code is not None else '')+'. Прошивка без проверки резервного доступа не запускается.')
+        self.retryable=retryable;self.diagnostic=diagnostic
 def require(condition,message):
     if not condition:raise WizardError(message)
 def sha(path):
@@ -181,14 +187,51 @@ class Device:
         return {'device_id':m[1],'platform':platform,'model':MODELS[platform]['name'],'firmware':actual,'host':self.p['host'],'bridge':self.run('if test -f /data/opt/quasar-bridge/app/VERSION; then cat /data/opt/quasar-bridge/app/VERSION; fi').decode().strip()}
 
 class ADB:
-    def __init__(self,exe,host):self.exe=str(exe);self.serial=validate_host(host)+':5555'
+    def __init__(self,exe,host):self.exe=str(exe);self.serial=validate_host(host)+':5555';self.diagnostics_path=None;self.diagnostics=[]
+    def note(self,record):
+        self.diagnostics.append({'time':time.time(),**record})
+        if self.diagnostics_path:save(self.diagnostics_path,{'serial':self.serial,'events':self.diagnostics[-30:]})
+    @staticmethod
+    def diagnostic(args,code,stderr):
+        command=args[-1] if len(args)>3 and args[2]=='shell' else ''
+        step='подключение' if args[0]=='connect' else 'проверка Root' if command=='id -u' else 'проверка идентификатора' if command=='cat /proc/cmdline' else 'передача файла' if 'push' in args else 'команда устройства'
+        text=stderr.decode(errors='replace') if isinstance(stderr,bytes) else str(stderr or '')
+        lower=text.lower();retryable=True
+        if 'unauthorized' in lower or 'authentication' in lower:reason='авторизация ADB не подтверждена';retryable=False
+        elif 'offline' in lower:reason='устройство offline'
+        elif 'not found' in lower or 'no devices' in lower:reason='подключённое устройство не найдено'
+        elif 'closed' in lower or 'reset' in lower or 'protocol fault' in lower:reason='соединение прервано'
+        elif 'refused' in lower or 'cannot connect' in lower or 'failed to connect' in lower:reason='не удалось подключиться к устройству'
+        elif code is None:reason='время ожидания истекло'
+        else:reason='команда завершилась с ошибкой; подробности сохранены в диагностике задания'
+        # Only handshake and the fixed UID probe can have textual stderr stored.
+        # Other shell commands may contain private data; retain only its digest.
+        safe=step in ['подключение','проверка Root']
+        redacted=re.sub(r'(?i)\b(Bearer|OAuth)\s+[^\s,"\'}]+',r'\1 <скрыто>',text)
+        redacted=re.sub(r'(?i)((?:access_token|refresh_token|password|secret|authorization)["\']?\s*[:=]\s*["\']?)[^\s,"\';}]+',r'\1<скрыто>',redacted)[:1000] if safe else ''
+        record={'step':step,'exit_code':code,'reason':reason,'stderr':redacted,'stderr_sha256':hashlib.sha256(text.encode()).hexdigest()}
+        return ADBError(step,code,reason,retryable,record)
     def call(self,*args,timeout=35):
-        r=subprocess.run([self.exe,'-P','15046',*args],capture_output=True,timeout=timeout,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
-        require(r.returncode==0,'ADB-команда не выполнена. Проверьте запасной доступ и журнал задания.')
+        try:r=subprocess.run([self.exe,'-P','15046',*args],capture_output=True,timeout=timeout,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+        except subprocess.TimeoutExpired:
+            error=self.diagnostic(args,None,'');self.note(error.diagnostic);raise error from None
+        except OSError as cause:
+            error=ADBError('запуск ADB',getattr(cause,'winerror',None) or getattr(cause,'errno',None),'проверьте установленный Platform-Tools и путь к adb.exe',False,{'step':'запуск ADB','error_type':type(cause).__name__})
+            self.note(error.diagnostic);raise error from None
+        if r.returncode:
+            error=self.diagnostic(args,r.returncode,r.stderr);self.note(error.diagnostic);raise error
         return r.stdout
     def connect(self):
-        self.call('connect',self.serial,timeout=12)
-        require(self.shell('id -u').strip()==b'0','Резервный root ADB недоступен: прошивка запрещена.')
+        # A healthy existing transport needs no reconnect. Retry only this read-only
+        # preflight, never arbitrary shell commands, pushes, scripts or reboots.
+        for attempt in range(3):
+            try:
+                if attempt:self.call('connect',self.serial,timeout=12)
+                require(self.shell('id -u',timeout=12).strip()==b'0','Резервный root ADB недоступен: прошивка запрещена.')
+                self.note({'step':'проверка Root','result':'uid=0','attempt':attempt+1});return
+            except ADBError as error:
+                if not error.retryable or attempt==2:raise
+                time.sleep(.5*(attempt+1))
     def shell(self,command,timeout=35):
         # Old station adbd may report shell exit status unreliably: verify effects explicitly.
         return self.call('-s',self.serial,'shell',command,timeout=timeout).replace(b'\r',b'')
@@ -243,7 +286,13 @@ class Coordinator:
         else:save(self.root/'profiles.json',self.profiles)
     def inspect(self,host):
         require(host in self.profiles,'Сначала сохраните параметры подключения.')
-        with Device(self.profiles[host]) as d:info=d.identity()
+        with Device(self.profiles[host]) as d:
+            identity=d.identity();uid=d.run('id -u').strip()
+        previous=self.devices.get(host,{})
+        same=all(previous.get(k)==identity.get(k) for k in ['device_id','firmware','bridge'])
+        info={**(previous if same else {}),**identity,'root':uid==b'0' if uid.isdigit() else None,'ssh_connected':True,'access':'ssh','identity_checked_at':time.time()}
+        if not same:info.update(programs_verified=False,programs=[],additional_programs=[])
+        if 'diagnostic_notes' in info:info['diagnostic_notes']=[n for n in info['diagnostic_notes'] if not n.startswith('Нет подтверждённого SSH-доступа.')]
         self.profiles[host].update(device_id=info['device_id']);self.persist_profiles()
         info['name']=self.profiles[host].get('name') or info['model'];self.attach_cache(info);self.devices[host]=info;return info
     def attach_cache(self,info):
@@ -276,6 +325,15 @@ class Coordinator:
         require(path.exists(),'Сначала проверьте наличие обновления.');offer=json.loads(path.read_text(encoding='utf-8'))
         require(offer['identity']['firmware']==info['firmware'] and offer['offer'].get('hasUpdate'),'Нет актуального предложения для этой версии.')
         return offer
+    def check_adb(self,host,adb_path):
+        """Read-only update preflight, independent of an OTA installation."""
+        info=self.inspect(host);folder=self.root/'diagnostics'/('adb-'+uuid.uuid4().hex)
+        require(info.get('root') is True,'Для обновления нужен SSH с правами Root. Прошивка не запускалась.')
+        adb=ADB(adb_path,host);adb.diagnostics_path=folder/'adb-diagnostics.PRIVATE.json'
+        adb.connect();self.assert_adb_identity(adb,info)
+        require(adb.shell('cat '+Q+'/version_full').decode().strip()==info['firmware'],'ADB и SSH показывают разные версии. Обновление не запускалось.')
+        require(adb.shell('fw_printenv -n boot_to_recovery').strip()==b'0','Станция ещё находится в recovery. Дождитесь загрузки.')
+        return {'device_id':info['device_id'],'firmware':info['firmware'],'root_adb':True,'ssh':True}
     def download(self,host):
         offer=self.offer(host);info=offer['identity'];data=offer['offer'];dest=self.root/'downloads'/info['platform']/(data['version']+'.swu');dest.parent.mkdir(parents=True,exist_ok=True)
         part=dest.with_suffix('.part');received=0;limit=MODELS[info['platform']]['max_size']
@@ -332,7 +390,7 @@ class Coordinator:
         job={'id':folder.name,'host':host,'device_id':info['device_id'],'platform':info['platform'],'before':info['firmware'],'target':offer['offer']['version'],'adb':str(adb_path),'created':time.time()}
         self.record(job,'preparing','Проверка root ADB и резервное копирование')
         try:
-            adb=ADB(adb_path,host);adb.connect();self.assert_adb_identity(adb,job)
+            adb=ADB(adb_path,host);adb.diagnostics_path=folder/'adb-diagnostics.PRIVATE.json';adb.connect();self.assert_adb_identity(adb,job)
             with Device(p) as d:
                 require(d.run('fw_printenv -n boot_to_recovery').strip()==b'0','Устройство уже находится в процессе recovery.')
                 paths={'ssh.init':'/etc/init.d/S99zdropbear','bridge.init':'/etc/init.d/S96quasar-bridge','authorized_keys':'/root/.ssh/authorized_keys','quasar.before.cfg':Q+'/quasar.cfg','launch.before.json':Q+'/launch.json','ota.blocked.pub':Q+'/ota_script.pub','bridge.config.json':'/data/opt/quasar-bridge/config.json','bridge.env':'/data/opt/quasar-bridge/runtime.env'}

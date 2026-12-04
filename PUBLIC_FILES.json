@@ -48,6 +48,7 @@
   "setup_account.py",
   "start-root.ps1",
   "test_act.py",
+  "test_adb_preflight.py",
   "test_app_updates.py",
   "test_bridge_retirement.py",
   "test_cleanup.py",

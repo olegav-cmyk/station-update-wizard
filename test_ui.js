@@ -72,7 +72,7 @@ run("state.busy=false;state.wifi_account={status:'waiting_login',url:'https://ya
 assert.match(document.getElementById('wifi-account').text,/ABCD-1234/);
 assert.match(document.getElementById('wifi-account').text,/Отменить вход/);
 assert.equal(document.getElementById('wifi-account').querySelector('a').href,'https://ya.ru/device');
-run("document.getElementById('wifi-bind-account').checked=true;renderWifi(device())");assert.equal(document.getElementById('wifi-connect').disabled,true);
+run("renderWifi(device())");assert.equal(document.getElementById('wifi-connect').disabled,true);
 run("state.wifi_account={status:'authorized',saved:true,message:'Authorized'};renderWifi(device())");assert.equal(document.getElementById('wifi-connect').disabled,false);
 assert.doesNotMatch(document.getElementById('wifi-account').text,/ABCD-1234/);
 assert.match(document.getElementById('wifi-account').text,/Удалить сохранённый вход/);
@@ -99,4 +99,9 @@ const guidedHTML=fs.readFileSync(__dirname+'/web/index.html','utf8');let lastSte
 assert.match(guidedHTML,/Звуковая настройка с компьютера · экспериментально/);
 run("state.busy=false;state.station_operations={[selectedHost]:{action:'initial-install',status:'error',error:'Factory installation failed',message:'Failed'}};renderWorkflowActivity()");assert.equal(document.getElementById('step-root-activity').hidden,false);assert.match(document.getElementById('step-root-activity').text,/Factory installation failed/);assert.equal(document.getElementById('step-root-activity').attributes.role,'alert');
 run("state.station_operations[selectedHost]={action:'update-application',application:'bridge',status:'error',error:'Bridge install failed'};renderWorkflowActivity()");assert.equal(document.getElementById('step-root-activity').hidden,true);assert.match(document.getElementById('step-bridge-activity').text,/Bridge install failed/);
+run("state.busy=false;renderInitialSetup(device())");assert.equal(document.getElementById('check-update-access').disabled,false);
+run("state.busy=true;renderInitialSetup(device())");assert.equal(document.getElementById('check-update-access').disabled,true);
+run("state.busy=false;state.station_operations={[selectedHost]:{action:'check-update-access',status:'error',error:'ADB preflight failed'}};renderWorkflowActivity()");assert.match(document.getElementById('step-update-activity').text,/ADB preflight failed/);
+assert.doesNotMatch(fs.readFileSync(__dirname+'/web/index.html','utf8'),/wifi-bind-account/);
+assert.match(fs.readFileSync(__dirname+'/web/assets/app.js','utf8'),/bind_account:true/);
 (async()=>{run("document.getElementById('station-dialog').open=true");await run("action('update-station',{host:selectedHost})");assert.match(box.text,/offline/);context.fetch=async()=>({ok:true,json:async()=>({version:'0.5.0'})});await run('poll()');assert.match(document.getElementById('status').textContent,/run-wizard/);assert.equal(await run("action('install-application',{host:selectedHost,application:'deepseek'})"),false);console.log(uiChecks+' UI assertions passed')})().catch(error=>{console.error(error);process.exitCode=1});

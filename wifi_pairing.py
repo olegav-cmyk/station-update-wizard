@@ -21,8 +21,8 @@ def make_wave(ssid,password,path,gain=.5,preroll=0,token=None):
     require(isinstance(ssid,str) and 0<len(ssid.encode())<=32,'Имя Wi-Fi должно занимать от 1 до 32 байт.')
     require(isinstance(password,str) and 8<=len(password.encode())<=63,'Для WPA/WPA2 укажите пароль длиной 8–63 байта.')
     require(isinstance(gain,(int,float)) and .1<=gain<=.8 and isinstance(preroll,int) and 0<=preroll<=4,'Неверная громкость или предстарт звукового кода.')
-    require(token is None or isinstance(token,str) and 0<len(token.encode())<=255,'Неверный код активации. Звук не сформирован.')
-    frame=codec.build_frame(codec.WIFI_TYPE_WPA,ssid,password,token if token is not None else codec.DEFAULT_TOKEN)
+    require(isinstance(token,str) and 0<len(token.encode())<=255 and token!=codec.DEFAULT_TOKEN,'Нужен настоящий код активации Яндекса. Звук не сформирован.')
+    frame=codec.build_frame(codec.WIFI_TYPE_WPA,ssid,password,token)
     # An ordinary low tone opens the output stream before the acoustic preamble.
     # It is below the protocol's lowest data tone (1024 Hz).
     lead_frames=2*codec.SR;fade_frames=int(.02*codec.SR)
@@ -97,21 +97,27 @@ class WifiManager:
         p=dict(self.app.coordinator.profiles[host]);require(p.get('model_id') in ['YNDX-00020','YNDX-00021','YNDX-00051'],'Звуковая настройка доступна для проверенных моделей Станций.')
         require(re.fullmatch(r'[A-Za-z0-9_-]{4,80}',p.get('device_id','')),'Укажите настоящий идентификатор выбранной Станции.')
         return p
-    def finish(self,host,ssid,found,already=False,account_bound=False):
+    def finish(self,host,ssid,found,already=False,account_bound=False,account_pending=False):
         message=('Станция уже была в сети: ' if already else 'Появление Станции в сети подтверждено: ')+found['host']+'. '+found['evidence']+'.'
         if not found['ssid_verified']:message+=' Имя Wi-Fi без Root не прочитано; подтверждён доступ в указанной подсети.'
-        message+=(' В аккаунте Яндекса подтверждены этот device_id и свежие сведения о выбранной сети.' if account_bound else ' Подтверждена только LAN: привязка к аккаунту и доступ в интернет этой проверкой не подтверждаются.')
-        self.sessions[host]={'status':'already_connected' if already else 'connected','message':message,'ssid':ssid,'account_bound':account_bound,**found}
+        if account_pending:message+=' Настоящий код Яндекса передан. Получен запрос заводской прошивки; облачная запись сети ещё не обновилась. Можно перейти к .369, подтверждение аккаунта пока ожидается.'
+        else:message+=(' В аккаунте Яндекса подтверждены этот device_id и свежие сведения о выбранной сети.' if account_bound else ' Подтверждена только LAN: привязка к аккаунту и доступ в интернет этой проверкой не подтверждаются.')
+        self.sessions[host]={'status':'network_ready' if account_pending else 'already_connected' if already else 'connected','message':message,'ssid':ssid,'account_bound':account_bound,'real_code_sent':bool(account_bound or account_pending),**found}
         self.app.event('wifi',{'host':host,'message':message})
-    def connect(self,host,ssid,password,cidr,gain=.5,preroll=0,bind_account=False):
+    def fresh_factory_request(self,profile,started):
+        rooting=getattr(self.app,'rooting',None)
+        if rooting is None:return False
+        public=rooting.public()
+        if not isinstance(public,dict):return False
+        state=public.get(profile['host'],{})
+        return bool(state.get('listening') and state.get('factory_supported') and state.get('device_id')==profile['device_id'] and state.get('last_station_request',0)>=started)
+    def connect(self,host,ssid,password,cidr,gain=.5,preroll=0,bind_account=True):
         profile=self.target(host);network(cidr)
         # Validate before any sound, even when the station is already online.
         require(isinstance(ssid,str) and 0<len(ssid.encode())<=32,'Укажите SSID длиной 1–32 байта.')
         require(isinstance(password,str) and 8<=len(password.encode())<=63,'Укажите пароль WPA/WPA2 длиной 8–63 байта.')
-        require(isinstance(bind_account,bool),'Неверный режим привязки аккаунта.')
-        if bind_account:self.account.master()
-        found=None if bind_account else observe(profile,ssid,cidr)
-        if not bind_account and found and found.get('ssid_verified'):self.finish(host,ssid,found,already=True);return
+        require(bind_account is True,'Звуковая настройка без настоящего кода Яндекса отключена. Войдите в Яндекс.')
+        self.account.master()
         require(os.name=='nt','Воспроизведение кода этой версией поддерживается на Windows.')
         folder=self.app.private/'wifi-pairing'/uuid.uuid4().hex;folder.mkdir(parents=True);path=folder/'credentials.PRIVATE.wav'
         session={'status':'sending','ssid':ssid,'message':'Передача звукового кода. Поднесите динамик ПК к Станции в режиме настройки.','cancel':False};self.sessions[host]=session
@@ -119,7 +125,7 @@ class WifiManager:
         try:
             def transmit():
                 session.update(status='sending',message='Передача одной попытки по нажатию кнопки. Автоматических повторов нет.')
-                make_wave(ssid,password,path,gain,preroll,self.account.issue_code() if bind_account else None)
+                make_wave(ssid,password,path,gain,preroll,self.account.issue_code())
                 session.update(gain=gain,preroll=preroll,lead_in_seconds=2,pause_seconds=.3)
                 started=time.time();session['message']='Сначала начальный тон 2 с, пауза 0,3 с, затем один код. Автоматических повторов нет.'
                 self.app.event('wifi',{'host':host,'message':session['message']})
@@ -135,17 +141,16 @@ class WifiManager:
                 found=observe(profile,ssid,cidr)
                 if session.get('repeat'):continue
                 if found:
-                    if bind_account:
-                        session.update(status='verifying_account',message='LAN найдена. Ждём подтверждения аккаунта. Дождитесь сообщения колонки; при ошибке нажмите «Передать звук ещё раз».')
-                        self.app.event('wifi',{'host':host,'message':session['message']});verify_until=time.monotonic()+300
-                        while time.monotonic()<verify_until:
-                            require(not session.get('cancel'),'Проверка привязки отменена; наличие LAN не означает успешную привязку.')
-                            if session.get('repeat'):break
-                            if self.account.verify(profile['device_id'],ssid,found['host'],started):self.finish(host,ssid,found,account_bound=True);return
-                            time.sleep(1)
-                        if session.get('repeat'):continue
-                        raise WizardError('LAN работает, но свежая привязка к аккаунту Яндекса не подтверждена. Наличие IP не засчитано как полная настройка.')
-                    self.finish(host,ssid,found);return
+                    session.update(status='verifying_account',message='Настоящий код Яндекса передан, LAN найдена. Проверяем сведения аккаунта…')
+                    self.app.event('wifi',{'host':host,'message':session['message']});verify_until=time.monotonic()+300
+                    while time.monotonic()<verify_until:
+                        require(not session.get('cancel'),'Проверка привязки отменена; наличие LAN не означает успешную привязку.')
+                        if session.get('repeat'):break
+                        if self.account.verify(profile['device_id'],ssid,found['host'],started):self.finish(host,ssid,found,account_bound=True);return
+                        if self.fresh_factory_request(profile,started):self.finish(host,ssid,found,account_pending=True);return
+                        time.sleep(1)
+                    if session.get('repeat'):continue
+                    raise WizardError('Настоящий код передан, но свежая запись аккаунта ещё не подтверждена. Наличие IP отдельно не засчитано как привязка.')
                 time.sleep(1)
             raise WizardError('За 5 минут появление выбранной Станции в сети не подтверждено. Нажмите передачу заново, когда колонка будет готова. Автоматических повторов нет.')
         except Exception as error:
