@@ -38,6 +38,7 @@ class Application:
         from wifi_pairing import WifiManager
         from bridge_build import BridgeBuilder
         from openwrt_dns import OpenWrtDNS
+        from initial_setup import InitialSetup
         self.private=Path(private);secure_directory(self.private);self.configuration=Configuration(self.private,configuration_path);self.settings=self.configuration.data
         self.token=secrets.token_urlsafe(32);self.mutex=threading.RLock();self.busy=False;self.operation='';self.error='';self.progress={};self.discovered={};self.notice='Найдите станции — проверки выполнятся автоматически';self.networks=subnets()
         self.operation_host='';self.tracked_host=''
@@ -45,7 +46,7 @@ class Application:
         self.station_operations=json.loads(operations.read_text(encoding='utf-8')) if operations.exists() else {}
         for result in self.station_operations.values():
             if result.get('status')=='running':result.update(status='interrupted',message='Связь с предыдущим процессом мастера потеряна. Проверьте сохранённое задание перед продолжением.')
-        self.coordinator=Coordinator(self.private,self.event,self.configuration);self.providers=ProviderManager(self);self.rooting=RootManager(self);self.wifi=WifiManager(self);self.builder=BridgeBuilder(self);self.router_dns=OpenWrtDNS(self)
+        self.coordinator=Coordinator(self.private,self.event,self.configuration);self.providers=ProviderManager(self);self.rooting=RootManager(self);self.wifi=WifiManager(self);self.builder=BridgeBuilder(self);self.router_dns=OpenWrtDNS(self);self.initial_setup=InitialSetup(self)
         if not self.settings['router'].get('address'):
             gateway=network_gateway(self.networks)
             if gateway:self.settings['router']['address']=gateway;self.configuration.write()
@@ -70,7 +71,7 @@ class Application:
             for h,v in list(self.coordinator.devices.items()):devices.setdefault(h,{}).update(v)
             for h,d in devices.items():
                 d.setdefault('thumbnail',thumbnail(d));d.setdefault('suggested_profile',self.configuration.suggest(h,d.get('name','')))
-            return copy.deepcopy({'version':'0.6.8','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'wifi_account':self.wifi.account.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
+            return copy.deepcopy({'version':'0.7.0','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'initial_setup':self.initial_setup.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'wifi_account':self.wifi.account.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
     def start(self,body):
         if body.get('action')=='renew-wifi-login':
             with self.mutex:
@@ -91,7 +92,7 @@ class Application:
             host=body.get('host') or body.get('profile',{}).get('host') or self.coordinator.jobs.get(body.get('job'),{}).get('host','')
             tracked=host and body.get('action') not in ['station-open','inspect','storage','check','folder']
             if tracked:
-                result={'host':host,'action':body['action'],'status':'running','message':'Начало операции…','error':'','started':time.time(),'updated':time.time(),'progress':{},'steps':[]}
+                result={'host':host,'action':body['action'],'application':body.get('application') if body.get('application') in ['bridge','ssh','chatgpt','expert','amnezia','deepseek','gemini'] else '', 'status':'running','message':'Начало операции…','error':'','started':time.time(),'updated':time.time(),'progress':{},'steps':[]}
                 self.station_operations[host]=result;save(self.private/'station-operations.json',self.station_operations)
             self.busy=True;self.error='';self.operation=str(body.get('action',''));self.operation_host=host;self.tracked_host=host if tracked else '';self.progress={}
         threading.Thread(target=self.work,args=(copy.deepcopy(body),),daemon=True).start()
@@ -99,7 +100,7 @@ class Application:
         from inventory import refresh
         return refresh(self,list(dict.fromkeys(hosts)))
     def work(self,b):
-        c=self.coordinator;action=b['action'];host=b.get('host','');keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','bridge-build','bridge-build-install']
+        c=self.coordinator;action=b['action'];host=b.get('host','');keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','bridge-build','bridge-build-install']
         if keep_awake:
             import ctypes
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
@@ -182,6 +183,14 @@ class Application:
                 name=remove(self,host,b.get('application'),b.get('confirmation'));self.refresh([host]);self.notice='Удалено приложение «'+name+'». Резервная копия сохранена на ПК.'
             elif action=='expert-login':self.providers.expert_open(host);self.notice='Аккаунт Яндекса подтверждён автоматически.'
             elif action=='install-expert':self.providers.expert_install(host);self.refresh([host]);self.notice='Алиса-Эксперт установлена и проверена.'
+            elif action=='initial-prepare':self.initial_setup.prepare(host,b.get('lan_ip',''),b.get('manual_dns',False));self.notice=self.initial_setup.plans[host]['message']
+            elif action=='initial-install':self.initial_setup.install(host,b.get('factory'),b.get('confirmation'),b.get('ack'));self.notice=self.initial_setup.plans[host]['message']
+            elif action=='initial-resume':self.initial_setup.resume(host);self.notice=self.initial_setup.plans[host]['message']
+            elif action=='initial-check':
+                self.refresh([host])
+                setup=self.initial_setup.public().get(host,{})
+                require(setup.get('done') or setup.get('prepared') and setup.get('factory'),'Запрос станции пока не получен. Проверьте подготовку в шаге 1. Если авторизация в приложении уже прошла, переподключите Wi-Fi и повторите проверку без нового сброса.')
+                self.notice='Запрос выбранной станции получен. Можно перейти к шагу 3.' if not setup.get('done') else 'Root и SSH уже работают. Можно перейти к обновлению или установке программ.'
             elif action=='root-prepare':self.rooting.prepare(host,b['platform'],b['device_id'],b['lan_ip']);self.notice='Образ Root подготовлен и проверен.'
             elif action=='root-start':self.rooting.start(host);self.notice='Root-стенд запущен в режиме наблюдения.'
             elif action=='root-restart':self.rooting.restart_observation(host);self.notice='Наблюдение перезапущено, назначенный DNS сохранён. Прошивка не разрешена.'
@@ -204,6 +213,7 @@ class Application:
             from applications import expert
             self.error=str(e) if isinstance(e,(WizardError,expert.WizardError)) else 'Операция остановлена ('+type(e).__name__+'). Проверьте сведения в карточке станции.'
             if host in self.providers.sessions and self.providers.sessions[host].get('status')!='complete':self.providers.sessions[host].update(status='error',message=self.error);self.providers.sessions[host].pop('url',None)
+            if action=='initial-prepare':self.initial_setup.set(host,phase='error',message=self.error)
             self.notice='Операция не завершена; повторная прошивка не выполняется.'
         finally:
             if keep_awake:ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
@@ -266,7 +276,7 @@ def handler(app):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=18976);parser.add_argument('--private',type=Path,default=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'StationUpdateWizard');parser.add_argument('--no-browser',action='store_true');parser.add_argument('--config',type=Path);args=parser.parse_args()
     app=Application(args.private,args.config);server=http.server.ThreadingHTTPServer(('127.0.0.1',args.port),handler(app));url=f'http://127.0.0.1:{server.server_port}/?token={app.token}'
-    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.6.8'})
+    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.7.0'})
     print('Мастер обновления Яндекс Станций\n'+url+'\nВо время прошивки не выключайте компьютер и колонки. Закрытие вкладки не останавливает сервер.',flush=True)
     if not any(j['phase'] in ['installing','waiting','recovering','interrupted','verify_failed'] for j in app.coordinator.jobs.values()):app.start({'action':'discover'})
     if not args.no_browser:

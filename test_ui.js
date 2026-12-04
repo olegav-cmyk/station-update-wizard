@@ -38,7 +38,7 @@ const fields=['name','host','port','username','key','known_hosts','alias','devic
 run("state={busy:false,devices:[{host:selectedHost,name:'Fixture',root:true,ssh_connected:true,platform:'yandexmini_2',model_id:'YNDX-00021',device_id:'FIXTURE123',bridge:'0.8.2',act_supported:false,programs:[{id:'chatgpt',installed:true,authorized:true},{id:'expert',installed:true,authorized:true}],additional_programs:[{id:'amnezia',name:'AmneziaWG'}]}],jobs:[],progress:{}};renderStation()");
 for(const id of ['chatgpt-actions','expert-actions','amnezia-actions','bridge-actions','ssh-actions']){const node=document.getElementById(id);assert.match(node.text,/Обновить/);assert.equal(node.children.filter(n=>n.tagName==='button'&&n.text==='Обновить').length+(node.children.find(n=>n.tagName==='div')?.children.filter(n=>n.tagName==='button'&&n.text==='Обновить').length||0),1)}
 assert.doesNotMatch(document.getElementById('expert-mode-actions').text,/Установить поддержку|Обновить/);assert.equal(document.getElementById('expert-mode-actions').querySelector('button').disabled,true);
-assert.equal(document.getElementById('root-details').hidden,false);assert.match(document.getElementById('root-actions').text,/Подготовить образ/);
+assert.equal(document.getElementById('root-details').hidden,false);assert.match(document.getElementById('root-actions').text,/Скачать и проверить образ/);
 run("state.wifi_sessions={[selectedHost]:{status:'already_connected',message:'Actual identity verified'}};renderWifi(device())");assert.match(document.getElementById('wifi-status').text,/Actual identity verified/);assert.match(document.getElementById('wifi-status').className,/success/);
 run("state.wifi_sessions[selectedHost]={status:'not_found',message:'Not verified'};renderWifi(device())");assert.doesNotMatch(document.getElementById('wifi-status').className,/success/);
 // An absent application has Install, including the newly added assistants.
@@ -58,13 +58,13 @@ assert.match(document.getElementById('root-actions').text,/Закрепить IP
 run("state.router_dns[selectedHost]={status:'configured',message:'Configured',request_observed:false};renderRoot(device())");
 assert.match(document.getElementById('root-actions').text,/Ожидается запрос/);
 run("state.router_dns[selectedHost].request_observed=true;renderRoot(device())");
-assert.match(document.getElementById('root-actions').text,/Запрос выбранной колонки к стенду получен/);
+assert.match(document.getElementById('root-actions').text,/Запрос выбранной колонки к локальному серверу получен/);
 run("state.root_sessions[selectedHost].phase='stopped';renderRoot(device())");
 assert.match(document.getElementById('root-actions').text,/Вернуть прежний IP\/DNS/);
 run("delete state.root_sessions[selectedHost];rootHash='';renderRoot(device())");
 assert.match(document.getElementById('root-actions').text,/Вернуть прежний IP\/DNS/);
 run("state.root_sessions={[selectedHost]:{phase:'running',listening:true,helper_current:true,factory_supported:true,factory:'factory-3',version:'target',adb_available:false,lan_ip:'192.168.1.10'}};state.router_dns={};rootHash='';renderRoot(device())");
-assert.match(document.getElementById('root-actions').text,/Разрешить прошивку Root/);
+assert.match(document.getElementById('root-actions').text,/Разрешить передачу .369/);
 assert.match(document.getElementById('root-actions').text,/Закрепление SSH станет доступно/);
 run("document.getElementById('root-confirm').value='typed';state.root_sessions[selectedHost].last_station_request=99;renderRoot(device())");assert.equal(document.getElementById('root-confirm').value,'typed');
 // Account login and activation mode remain visible in the station card.
@@ -86,4 +86,17 @@ run("state.busy=true;state.operation='wifi-connect';state.operation_host=selecte
 run("state.wifi_sessions[selectedHost].status='sending';renderWifi(device())");assert.equal(document.getElementById('wifi-repeat').hidden,true);
 run("state.wifi_sessions[selectedHost].status='verifying_account';renderWifi(device())");assert.equal(document.getElementById('wifi-repeat').hidden,false);
 run("state.operation_host='192.168.1.99';renderWifi(device())");assert.equal(document.getElementById('wifi-repeat').hidden,true);
+// Guided initial installation: supported factory can install before Root or SSH exists.
+run("state={busy:false,devices:[{host:selectedHost,name:'Fixture',model_id:'YNDX-00021',root:null,ssh_connected:false}],settings:{router:{}},root_sessions:{[selectedHost]:{factory:'factory-3',version:'0.369.fixture'}},initial_setup:{[selectedHost]:{supported:true,target:'0.369.fixture',can_install:false,can_prepare:true,install_reason:'Сначала подготовьте установку в шаге 1'}}};renderInitialSetup(device())");
+assert.match(document.getElementById('initial-install-actions').text,/Установить .369, Root и SSH/);assert.equal(document.getElementById('initial-install-actions').querySelector('button').disabled,true);assert.match(document.getElementById('initial-install-reason').text,/шаге 1/);assert.equal(document.getElementById('setup-prepare-actions').querySelector('button').disabled,false);
+run("state.initial_setup[selectedHost]={supported:true,target:'0.369.fixture',prepared:true,factory:'factory-3',can_install:true,can_prepare:true};renderInitialSetup(device())");
+assert.equal(document.getElementById('initial-install-actions').querySelector('button').disabled,false);assert.match(document.getElementById('phone-setup-status').text,/Запрос|Получен запрос/);
+run("openInitialInstall()");assert.equal(document.getElementById('initial-install-dialog').open,true);assert.match(document.getElementById('initial-install-description').text,/0.369.fixture/);
+run("selectedHost='192.168.1.21'");assert.equal(run('initialInstallTarget.host'),'192.168.1.20');run("selectedHost='192.168.1.20'");
+run("state.devices[0].root=true;state.devices[0].ssh_connected=true;state.initial_setup[selectedHost].can_install=false;state.initial_setup[selectedHost].done=true;state.initial_setup[selectedHost].install_reason='Root и SSH уже работают';renderInitialSetup(device())");
+assert.match(document.getElementById('root-step-status').text,/работают/);assert.match(document.getElementById('initial-install-reason').text,/уже работают/);
+const guidedHTML=fs.readFileSync(__dirname+'/web/index.html','utf8');let lastStep=-1;for(const id of ['step-settings','step-authorization','step-root','step-update','step-bridge','step-programs']){const next=guidedHTML.indexOf('id="'+id+'"');assert.equal(next>lastStep,true);lastStep=next}
+assert.match(guidedHTML,/Звуковая настройка с компьютера · экспериментально/);
+run("state.busy=false;state.station_operations={[selectedHost]:{action:'initial-install',status:'error',error:'Factory installation failed',message:'Failed'}};renderWorkflowActivity()");assert.equal(document.getElementById('step-root-activity').hidden,false);assert.match(document.getElementById('step-root-activity').text,/Factory installation failed/);assert.equal(document.getElementById('step-root-activity').attributes.role,'alert');
+run("state.station_operations[selectedHost]={action:'update-application',application:'bridge',status:'error',error:'Bridge install failed'};renderWorkflowActivity()");assert.equal(document.getElementById('step-root-activity').hidden,true);assert.match(document.getElementById('step-bridge-activity').text,/Bridge install failed/);
 (async()=>{run("document.getElementById('station-dialog').open=true");await run("action('update-station',{host:selectedHost})");assert.match(box.text,/offline/);context.fetch=async()=>({ok:true,json:async()=>({version:'0.5.0'})});await run('poll()');assert.match(document.getElementById('status').textContent,/run-wizard/);assert.equal(await run("action('install-application',{host:selectedHost,application:'deepseek'})"),false);console.log(uiChecks+' UI assertions passed')})().catch(error=>{console.error(error);process.exitCode=1});

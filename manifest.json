@@ -1,14 +1,14 @@
 {
-  "version": "0.6.8",
-  "date": "2026-12-03",
+  "version": "0.7.0",
+  "date": "2026-12-04",
   "platforms": [
     "yandexmini_2",
     "yandexmidi"
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 207,
-  "ui_status_regression_checks": 93,
+  "tests_passed": 224,
+  "ui_status_regression_checks": 116,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
