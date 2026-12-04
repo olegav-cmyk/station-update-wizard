@@ -118,8 +118,8 @@ class Installer:
  def apply(self,t,auth,session,reboot=True):
   name=t['name'];self.progress(name,'Подключение по SSH');c=self.connect(t);stamp=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S');remote='/data/opt/alice-expert/wizard-backups/'+stamp;changes=False;before={};binary_changed=False
   try:
-   if self.command(c,'uname -m').decode().strip()!='aarch64':raise WizardError('Этот пакет предназначен только для Linux ARM64.')
-   if self.command(c,'cat /system/vendor/quasar/version_full').decode().strip() not in SUPPORTED_FW:raise WizardError('Эта версия прошивки не проверена данным мастером.')
+   if self.command(c,'uname -m').decode().strip() not in ({'aarch64'} | getattr(self,'extra_architectures',set())):raise WizardError('Архитектура пакета не совпала с моделью.')
+   if self.command(c,'cat /system/vendor/quasar/version_full').decode().strip() not in (SUPPORTED_FW | getattr(self,'extra_firmware',set())):raise WizardError('Эта версия прошивки не проверена данным мастером.')
    supported={'0.8.0','0.8.2',json.loads((self.package/'manifest.json').read_text(encoding='utf-8')).get('bridge_version','0.8.2')}
    if self.command(c,'cat /data/opt/quasar-bridge/app/VERSION').decode().strip().lstrip('v') not in supported:raise WizardError('Версия установленного Bridge не соответствует проверенному пакету.')
    self.progress(name,'Сохранение настроек и резервных копий')
@@ -141,7 +141,7 @@ class Installer:
    cfg['routing']['rules']=[rule,agent_rule]+[x for x in cfg['routing']['rules'] if x.get('name') not in ['ask_expert','ask_agent']]
    if cfg['routing'].get('default_route')!='yandex':raise WizardError('Перед установкой выберите штатный маршрут Алисы по умолчанию.')
    envtext=env.decode('utf-8');envtext=re.sub(r'^\s*(?:export\s+)?QUASAR_EXPERT_SESSION=.*$','',envtext,flags=re.M).rstrip()+'\nQUASAR_EXPERT_SESSION=/data/opt/alice-expert/session.json\n'
-   binary=(self.package/'quasar-bridge-arm64').read_bytes();manifest=json.loads((self.package/'manifest.json').read_text(encoding='utf-8'));digest=hashlib.sha256(binary).hexdigest()
+   manifest=json.loads((self.package/'manifest.json').read_text(encoding='utf-8'));binary=(self.package/manifest.get('binary','quasar-bridge-arm64')).read_bytes();digest=hashlib.sha256(binary).hexdigest()
    if digest!=manifest['binary_sha256']:raise WizardError('Контрольная сумма установочного файла не совпала.')
    current=self.command(c,'sha256sum /data/opt/quasar-bridge/app/bin/quasar-bridge').decode().split()[0]
    if current!=digest:

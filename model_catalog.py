@@ -12,4 +12,6 @@ MODELS=[
     {'name':'Станция Макс / Макс с Zigbee','ids':['YNDX-0008','YNDX-00052'],'status':'research','note':'Android; открытый ADB не означает Root. Нужны собственные получение Root, автозапуск и адаптер OTA.'},
     {'name':'Станция 3 / Стрит / Хаб','ids':[],'status':'unverified','note':'Упоминаются в общем перечне исходного проекта; модельные шаги и совместимость мастера не подтверждены.'},
 ]
-def public():return {'source':SOURCE,'revision':REVISION,'models':MODELS}
+def public():
+    from model_adapters import catalog
+    return {'source':SOURCE,'revision':REVISION,'models':[{**m,'note':('Пользовательский цикл .369/Root/SSH/OTA/Bridge проверен на YNDX-00021; другие ревизии требуют испытания.' if m['name']=='Станция Мини 2' else m['note'])} for m in MODELS[:2]]+[{**m,'status':'experimental','note':'Эксперимент: '+m['note']} for m in catalog()]}

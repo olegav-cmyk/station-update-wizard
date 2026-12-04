@@ -39,6 +39,7 @@ class Application:
         from bridge_build import BridgeBuilder
         from openwrt_dns import OpenWrtDNS
         from initial_setup import InitialSetup
+        from experimental import ExperimentalModels
         self.private=Path(private);secure_directory(self.private);self.configuration=Configuration(self.private,configuration_path);self.settings=self.configuration.data
         self.token=secrets.token_urlsafe(32);self.mutex=threading.RLock();self.busy=False;self.operation='';self.error='';self.progress={};self.discovered={};self.notice='Найдите станции — проверки выполнятся автоматически';self.networks=subnets()
         self.operation_host='';self.tracked_host=''
@@ -46,7 +47,7 @@ class Application:
         self.station_operations=json.loads(operations.read_text(encoding='utf-8')) if operations.exists() else {}
         for result in self.station_operations.values():
             if result.get('status')=='running':result.update(status='interrupted',message='Связь с предыдущим процессом мастера потеряна. Проверьте сохранённое задание перед продолжением.')
-        self.coordinator=Coordinator(self.private,self.event,self.configuration);self.providers=ProviderManager(self);self.rooting=RootManager(self);self.wifi=WifiManager(self);self.builder=BridgeBuilder(self);self.router_dns=OpenWrtDNS(self);self.initial_setup=InitialSetup(self)
+        self.coordinator=Coordinator(self.private,self.event,self.configuration);self.providers=ProviderManager(self);self.rooting=RootManager(self);self.wifi=WifiManager(self);self.builder=BridgeBuilder(self);self.router_dns=OpenWrtDNS(self);self.initial_setup=InitialSetup(self);self.experimental=ExperimentalModels(self)
         if not self.settings['router'].get('address'):
             gateway=network_gateway(self.networks)
             if gateway:self.settings['router']['address']=gateway;self.configuration.write()
@@ -71,7 +72,7 @@ class Application:
             for h,v in list(self.coordinator.devices.items()):devices.setdefault(h,{}).update(v)
             for h,d in devices.items():
                 d.setdefault('thumbnail',thumbnail(d));d.setdefault('suggested_profile',self.configuration.suggest(h,d.get('name','')))
-            return copy.deepcopy({'version':'0.7.1','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'initial_setup':self.initial_setup.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'wifi_account':self.wifi.account.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
+            return copy.deepcopy({'version':'0.8.0','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'initial_setup':self.initial_setup.public(),'experimental':self.experimental.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'wifi_account':self.wifi.account.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
     def start(self,body):
         if body.get('action')=='renew-wifi-login':
             with self.mutex:
@@ -100,11 +101,16 @@ class Application:
         from inventory import refresh
         return refresh(self,list(dict.fromkeys(hosts)))
     def work(self,b):
-        c=self.coordinator;action=b['action'];host=b.get('host','');keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','bridge-build','bridge-build-install']
+        c=self.coordinator;action=b['action'];host=b.get('host','');keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','experimental-ssh','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','bridge-build','bridge-build-install']
         if keep_awake:
             import ctypes
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
         try:
+            if c.profiles.get(host,{}).get('experimental_adapter') and action in ['install-application','update-application','install-chatgpt','configure-chatgpt','expert-mode','update-expert','install-expert','remove-application','bridge-build-install']:
+                from core import Device
+                from model_adapters import application_identity
+                require(b.get('application') not in ['amnezia','ssh'],'Обновление VPN/SSH этого маршрута пока не реализовано. Используйте модельный этап SSH.')
+                with Device(c.profiles[host]) as checked:application_identity(checked)
             if action=='discover':
                 for d in discover_mdns():self.discovered[d['host']]=d
                 if b.get('cidr'):
@@ -194,6 +200,16 @@ class Application:
                 setup=self.initial_setup.public().get(host,{})
                 require(setup.get('done') or setup.get('prepared') and setup.get('factory'),'Запрос станции пока не получен. Проверьте подготовку в шаге 1. Если авторизация в приложении уже прошла, переподключите Wi-Fi и повторите проверку без нового сброса.')
                 self.notice='Запрос выбранной станции получен. Можно перейти к шагу 3.' if not setup.get('done') else 'Root и SSH уже работают. Можно перейти к обновлению или установке программ.'
+            elif action=='experimental-probe':self.experimental.probe(host);self.notice='Проверка экспериментальной модели завершена.'
+            elif action=='experimental-prepare':self.experimental.prepare_server(host,b.get('lan_ip',''),b.get('manual_dns',False));self.notice='Сервер ADB готов; прошивка не выдаётся.'
+            elif action=='experimental-ssh':self.experimental.install_ssh(host,b.get('confirmation'),b.get('ack'));self.notice='Экспериментальная установка SSH завершена.'
+            elif action in ['experimental-ca-prepare','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot']:
+                import retail_ca
+                if action=='experimental-ca-prepare':retail_ca.prepare(self.experimental,host)
+                elif action=='experimental-ca-boot':retail_ca.boot_retail(self.experimental,host,b.get('confirmation'),b.get('ack'))
+                else:retail_ca.apply(self.experimental,host,b.get('confirmation'),b.get('ack'),restore=action=='experimental-ca-restore')
+                self.notice='Операция CA завершена; состояние показано в шаге 3.'
+            elif action=='experimental-verify':self.experimental.verify_boot(host);self.notice='Проверка после перезагрузки завершена.'
             elif action=='root-prepare':self.rooting.prepare(host,b['platform'],b['device_id'],b['lan_ip']);self.notice='Образ Root подготовлен и проверен.'
             elif action=='root-start':self.rooting.start(host);self.notice='Root-стенд запущен в режиме наблюдения.'
             elif action=='root-restart':self.rooting.restart_observation(host);self.notice='Наблюдение перезапущено, назначенный DNS сохранён. Прошивка не разрешена.'
@@ -261,6 +277,9 @@ def handler(app):
             if route=='/' and self.authorised(root=True):
                 html=(PACKAGE/'web/index.html').read_text(encoding='utf-8').replace('__TOKEN__',json.dumps(app.token));return self.reply(200,html,'text/html; charset=utf-8')
             if route=='/api/state' and self.authorised():return self.reply(200,app.state())
+            if route=='/api/test-report' and self.authorised():
+                try:return self.reply(200,app.experimental.report(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('host',[''])[0]))
+                except WizardError as e:return self.reply(400,{'error':str(e)})
             if route.startswith('/assets/'):
                 p=(PACKAGE/'web'/route.lstrip('/')).resolve()
                 if p.is_relative_to((PACKAGE/'web/assets').resolve()) and p.is_file() and p.suffix in ['.js','.css','.png','.svg']:
@@ -282,7 +301,7 @@ def handler(app):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=18976);parser.add_argument('--private',type=Path,default=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'StationUpdateWizard');parser.add_argument('--no-browser',action='store_true');parser.add_argument('--config',type=Path);args=parser.parse_args()
     app=Application(args.private,args.config);server=http.server.ThreadingHTTPServer(('127.0.0.1',args.port),handler(app));url=f'http://127.0.0.1:{server.server_port}/?token={app.token}'
-    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.7.1'})
+    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.8.0'})
     print('Мастер обновления Яндекс Станций\n'+url+'\nВо время прошивки не выключайте компьютер и колонки. Закрытие вкладки не останавливает сервер.',flush=True)
     if not any(j['phase'] in ['installing','waiting','recovering','interrupted','verify_failed'] for j in app.coordinator.jobs.values()):app.start({'action':'discover'})
     if not args.no_browser:

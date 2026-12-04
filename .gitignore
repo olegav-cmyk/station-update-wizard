@@ -15,6 +15,7 @@ venv/
 /downloads/
 /tools/*
 !/tools/package_release.py
+!/tools/build_armv7.py
 *.PRIVATE.*
 *.private.*
 *.log

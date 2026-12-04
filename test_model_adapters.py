@@ -1,0 +1,217 @@
+import copy,gzip,hashlib,json,struct,tarfile,tempfile,unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock,patch
+from core import WizardError,Coordinator,MODELS as STABLE
+from model_adapters import MODELS,detect,summarize,root_mount,marker_paths,application_identity,catalog
+from experimental import ExperimentalModels
+from retail_ca import append_aaa,certificates,system_mtd,AAA_PATH
+from root_server import request_policy
+
+ID='FIXTURE123';HOST='192.168.1.20'
+def raw(adapter='cucumber'):
+ return dict(compatible=MODELS[adapter]['dt'][0]+'\x00amlogic,a5\x00',android='',uid='0',firmware='0.377.1.17.4889504775.20261125.307',cmdline='androidboot.deviceid='+ID,architecture='aarch64',mounts='/dev/system / ext4 ro,relatime 0 0',rcs=True,adb_options='/data/quasar/activate_adb_quasmodrom\n/data/quasar/activate_network_adb',boot_to_recovery='0',boot_id='aaaabbbb-cccc-dddd-eeee-0123456789ab')
+
+class ModelTests(unittest.TestCase):
+ def test_existing_firmware_models_are_unchanged(self):self.assertEqual(set(STABLE),{'yandexmini_2','yandexmidi'})
+ def test_each_descriptor_has_a_pinned_primary_source_and_no_hardware_claim(self):
+  for m in catalog():self.assertIn('/9212b669a56feb98a0f73022b151fe442db46089/',m['source']);self.assertFalse(m['hardware_tested'])
+ def test_cucumber_is_not_station_2(self):self.assertEqual(detect('yandex,cucumber\x00amlogic,a5'),'cucumber');self.assertEqual(detect('yandex,station-midi'),'')
+ def test_exact_dt_tokens_prevent_misclassification(self):self.assertEqual(detect('yandex,station-mini2'),'');self.assertEqual(detect('yandex,station-mini'),'yandexmini');self.assertEqual(detect('yandex,station-micro-other'),'')
+ def test_street_model_property_is_an_exact_fallback(self):
+  self.assertEqual(detect('amlogic,a1',device_model='Yandex Station Mango DVT'),'mango');self.assertEqual(detect('amlogic,a1',device_model='Mango'),'')
+ def test_mini1_generic_dt_needs_all_secondary_signals(self):
+  r=raw('yandexmini');r.update(compatible='amlogic,axg',device_type='yandexmini',firmware='1.305.4.16.3237824040.20250721');self.assertTrue(summarize(r,'yandexmini',ID)['ssh_ready'])
+  for field,value in [('device_type','yandexmini_2'),('firmware','0.377.1.17.4889504775.20261125.307'),('compatible','amlogic,a5')]:
+   wrong={**r,field:value}
+   with self.assertRaises(WizardError):summarize(wrong,'yandexmini',ID)
+ def test_buildroot_ready(self):self.assertTrue(summarize(raw(),'cucumber',ID)['ssh_ready'])
+ def test_wrong_selected_model_refuses_before_any_write(self):
+  with self.assertRaisesRegex(WizardError,'платформа'):summarize(raw(),'orion',ID)
+ def test_device_id_is_required_and_exact(self):
+  for value in ['',ID+'2']:
+   with self.assertRaisesRegex(WizardError,'Идентификатор'):summarize(raw(),'cucumber',value)
+ def test_no_root_is_not_treated_as_ready(self):
+  r=raw();r['uid']='2000';self.assertFalse(summarize(r,'cucumber',ID)['ssh_ready'])
+ def test_ram_overlay_rw_and_ambiguous_root_are_not_durable(self):
+  for mounts in ['rootfs / rootfs rw 0 0','tmpfs / tmpfs ro 0 0','overlay / overlay ro 0 0','/dev/ram0 / ext4 ro 0 0','/dev/loop0 / ext4 ro 0 0','/dev/root / ext4 rw 0 0','a / ext4 ro 0 0\nb / ext4 ro 0 0']:
+   r=raw();r['mounts']=mounts;self.assertFalse(summarize(r,'cucumber',ID)['ssh_ready'])
+ def test_ext4_root_alias_to_ram_is_not_durable(self):
+  r=raw();r['resolved_root']='/dev/ram0';self.assertFalse(summarize(r,'cucumber',ID)['ssh_ready'])
+ def test_factory_ram_enables_ca_only_on_correct_models(self):
+  r=raw('bergamot');r.update(firmware='0.6.1.4.123456.20241111.factory-6',mounts='rootfs / rootfs rw 0 0');s=summarize(r,'bergamot',ID);self.assertTrue(s['ca_ready']);self.assertFalse(s['ssh_ready'])
+ def test_plum_separate_factory_partition_uses_ca_not_ssh(self):
+  r=raw('plum');r['firmware']='0.5.1.2.123456.20241021.factory-5';f=summarize(r,'plum',ID);self.assertTrue(f['ca_ready']);self.assertFalse(f['ssh_ready'])
+ def test_ordinary_plum_cannot_modify_ca_from_retail(self):self.assertFalse(summarize(raw('plum'),'plum',ID)['ca_ready'])
+ def test_markers_are_read_not_guessed(self):
+  self.assertEqual(marker_paths('no paths'),[]);both=raw()['adb_options']+' /data/quasar_activate_adb_quasmodrom /data/quasar_activate_network_adb';self.assertEqual(marker_paths(both),[])
+ def test_old_underscore_markers_are_supported(self):self.assertEqual(marker_paths('/data/quasar_activate_adb_quasmodrom /data/quasar_activate_network_adb'),['/data/quasar_activate_adb_quasmodrom','/data/quasar_activate_network_adb'])
+ def test_pickle_is_exact_version_only(self):
+  r=raw('pickle');self.assertFalse(summarize(r,'pickle',ID)['ssh_ready']);r['firmware']=MODELS['pickle']['ssh_versions'][0];self.assertTrue(summarize(r,'pickle',ID)['ssh_ready'])
+ def test_street_uses_only_its_32bit_bridge(self):
+  r=raw('mango');r['architecture']='armv7l';self.assertTrue(summarize(r,'mango',ID)['ssh_ready'])
+  d=MagicMock();d.p={'host':HOST,'experimental_adapter':'mango','experimental_consent':True,'device_id':ID};d.read.return_value=b'{}'
+  with patch('model_adapters.collect',return_value=r):self.assertEqual(application_identity(d)['platform'],'mango')
+  r['architecture']='aarch64'
+  with patch('model_adapters.collect',return_value=r),self.assertRaisesRegex(WizardError,'Архитектура'):application_identity(d)
+ def test_hub_cannot_install_voice_assistants(self):
+  d=MagicMock();d.p={'experimental_adapter':'saturn','experimental_consent':True,'device_id':ID}
+  with patch('model_adapters.collect',return_value=raw('saturn')),self.assertRaisesRegex(WizardError,'голосового'):application_identity(d)
+ def test_android_shell_never_uses_buildroot_installation(self):
+  r=raw();r.update(compatible='',android='yandexstation_2',uid='2000');f=summarize(r,'max',ID);self.assertFalse(f['ssh_ready']);self.assertTrue(f['android'])
+ def test_approval_is_bound_to_boot_and_firmware(self):
+  a=raw();first=summarize(a,'cucumber',ID)['probe_id'];self.assertEqual(first,summarize(a,'cucumber',ID)['probe_id']);a['boot_id']='11111111-2222-3333-4444-555555555555';self.assertNotEqual(first,summarize(a,'cucumber',ID)['probe_id'])
+ def test_invalid_boot_id_cannot_reach_script_generation(self):
+  r=raw();r['boot_id']='x; reboot'
+  with self.assertRaises(WizardError):summarize(r,'cucumber',ID)
+ def test_experimental_apps_need_explicit_consent(self):
+  d=MagicMock();d.p={'experimental_adapter':'cucumber','device_id':ID}
+  with patch('model_adapters.collect',return_value=raw()),self.assertRaisesRegex(WizardError,'подтвердите'):application_identity(d)
+ def test_experimental_apps_cannot_bypass_ota_block(self):
+  d=MagicMock();d.p={'experimental_adapter':'cucumber','device_id':ID,'experimental_consent':True};d.read.return_value=b'{"arg":["--updatesd"]}'
+  with patch('model_adapters.collect',return_value=raw()),self.assertRaisesRegex(WizardError,'OTA'):application_identity(d)
+
+class ServerPolicyTests(unittest.TestCase):
+ def session(self):return dict(station_ip=HOST,device_id=ID,platform='cucumber',mode='adb-only',approved_factory='accidental-approval')
+ def test_adb_only_never_offers_update_even_with_approval(self):
+  for path in ['/check_updates?version=factory-9','/allow_update']:
+   self.assertEqual(request_policy(self.session(),HOST,path),'no-update')
+ def test_ota_is_denied_even_with_approval(self):self.assertEqual(request_policy(self.session(),HOST,'/ota/anything.zip'),'deny')
+ def test_other_ip_id_or_platform_is_denied(self):
+  for ip,path in [('192.168.1.21','/get_sync_info'),(HOST,'/get_sync_info?device_id=OTHER'),(HOST,'/register?platform=yandexmidi')]:self.assertEqual(request_policy(self.session(),ip,path),'deny')
+ def test_selected_sync_is_allowed(self):self.assertEqual(request_policy(self.session(),HOST,'/get_sync_info?device_id='+ID+'&platform=cucumber'),'allow')
+
+class CATests(unittest.TestCase):
+ def test_original_bytes_and_all_certificates_are_preserved(self):
+  from cryptography import x509
+  from cryptography.hazmat.primitives import hashes,serialization
+  from cryptography.hazmat.primitives.asymmetric import rsa
+  import datetime
+  key=rsa.generate_private_key(public_exponent=65537,key_size=2048);name=x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,'Offline Test Fixture')]);now=datetime.datetime.now(datetime.timezone.utc)
+  cert=x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(1).not_valid_before(now-datetime.timedelta(days=1)).not_valid_after(now+datetime.timedelta(days=1)).sign(key,hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+  original=b'# preserve exact original bytes\n'+cert;aaa=AAA_PATH.read_bytes();result=append_aaa(original,aaa)
+  self.assertEqual(result,original+aaa);self.assertEqual(certificates(result),certificates(original)+certificates(aaa));self.assertEqual(append_aaa(result,aaa),result)
+ def test_bad_root_refuses_without_output(self):
+  with self.assertRaises(WizardError):append_aaa(AAA_PATH.read_bytes(),b'not a certificate')
+ def test_invalid_original_refuses(self):
+  with self.assertRaises(WizardError):append_aaa(b'broken',AAA_PATH.read_bytes())
+ def test_different_valid_certificate_is_not_accepted_as_aaa(self):
+  from cryptography import x509
+  from cryptography.hazmat.primitives import hashes,serialization
+  from cryptography.hazmat.primitives.asymmetric import rsa
+  import datetime
+  key=rsa.generate_private_key(public_exponent=65537,key_size=2048);name=x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,'Not AAA')]);now=datetime.datetime.now(datetime.timezone.utc)
+  pem=x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(2).not_valid_before(now).not_valid_after(now+datetime.timedelta(days=1)).sign(key,hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+  with self.assertRaisesRegex(WizardError,'Отпечаток'):append_aaa(AAA_PATH.read_bytes(),pem)
+ def test_system_mtd_must_be_exact_unique_documented_partition(self):
+  self.assertEqual(system_mtd('mtd3: 00010000 00001000 "system"'),3)
+  for value in ['mtd4: 00010000 00001000 "system"','mtd3: 00010000 00001000 "bkupgrade"','mtd3: 00010000 00001000 "system"\nmtd3: 00010000 00001000 "system"']:
+   with self.assertRaises(WizardError):system_mtd(value)
+
+class ManagerTests(unittest.TestCase):
+ def manager(self,root):
+  c=Coordinator(root);c.profile(dict(host=HOST,name='Fixture',device_id=ID,experimental_adapter='cucumber',experimental_consent=True))
+  app=SimpleNamespace(private=Path(root),coordinator=c,event=lambda *a:None,settings={'adb':'adb'},rooting=SimpleNamespace(public=lambda:{}),router_dns=SimpleNamespace(sessions={}))
+  return ExperimentalModels(app)
+ def test_no_confirmation_means_no_device_connection(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp)
+   with patch.object(m,'adb') as adb,self.assertRaisesRegex(WizardError,'Подтвердите'):m.install_ssh(HOST,'anything',False)
+   adb.assert_not_called()
+ def test_changed_boot_revokes_write_confirmation(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);m.sessions[HOST]={'facts':{'probe_id':'old'}}
+   with patch.object(m,'probe',return_value={'probe_id':'new'}),self.assertRaisesRegex(WizardError,'изменилось'):m.confirmed(HOST,'old',True)
+ def test_report_never_exports_identifiers_or_arbitrary_private_state(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);m.sessions[HOST]={'phase':'probed','facts':{**summarize(raw(),'cucumber',ID),'mount':{'source':'192.168.1.99:/private','type':'ext4','readonly':True},'password':'SECRET'},'message':'Authorization Bearer SECRET','ca_folder':'C:/private/SECRET'}
+   report=json.dumps(m.report(HOST),ensure_ascii=False)
+   for value in ['SECRET',HOST,ID,'192.168.1.99','C:/private']:self.assertNotIn(value,report)
+   self.assertIn('cucumber',report)
+ def test_android_cannot_start_local_buildroot_server(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);m.app.coordinator.profiles[HOST]['experimental_adapter']='max'
+   with patch('experimental.urllib.request.urlopen') as download,self.assertRaisesRegex(WizardError,'Android'):m.prepare_server(HOST,'192.168.1.2')
+   download.assert_not_called()
+ def test_ca_write_requires_its_own_plan_confirmation_before_connection(self):
+  from retail_ca import apply
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp)
+   with patch.object(m,'adb') as adb,self.assertRaisesRegex(WizardError,'Подтвердите'):apply(m,HOST,'unrelated',False)
+   adb.assert_not_called()
+ def test_ca_boot_requires_a_completed_plan_before_connection(self):
+  from retail_ca import boot_retail
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);m.sessions[HOST]={'ca_plan':{'id':'plan','applied':False}}
+   with patch.object(m,'adb') as adb,self.assertRaisesRegex(WizardError,'Сначала'):boot_retail(m,HOST,'plan',True)
+   adb.assert_not_called()
+ def test_unknown_abi_stops_before_rootfs_script(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);facts=summarize(raw(),'cucumber',ID);p=m.app.coordinator.profiles[HOST];m.app.configuration=SimpleNamespace(data={'default_ssh':{'key':str(Path(tmp)/'key')}});Path(tmp,'key').write_text('fixture')
+   originals={'launch.json':b'{"nodes":[{"tasks":[{"arg":["--updatesd"]}]}]}','ota_script.pub':b'public','device_ota_update.sh':b'apply_packed_ota'}
+   a=MagicMock()
+   def shell(command,**kw):
+    for name,data in originals.items():
+     if command=='if test -f /system/vendor/quasar/'+name+'; then cat /system/vendor/quasar/'+name+'; fi':return data
+    return b''
+   a.shell.side_effect=shell;k=MagicMock();k.get_name.return_value='ssh-rsa';k.get_base64.return_value='fixture'
+   with patch.object(m,'confirmed',return_value=(p,facts)),patch.object(m,'adb',return_value=a),patch('experimental.paramiko.PKey.from_path',return_value=k),self.assertRaisesRegex(WizardError,'ABI'):m.install_ssh(HOST,facts['probe_id'],True)
+   self.assertFalse(any('/setup.sh' in c.args[0] for c in a.shell.call_args_list));self.assertFalse(any('reboot' in c.args[0] for c in a.shell.call_args_list))
+   folder=next((Path(tmp)/'experimental-backups').iterdir());self.assertTrue((folder/'launch.original.PRIVATE').is_file())
+
+class ARMv7PackageTests(unittest.TestCase):
+ def test_package_and_compiled_fixtures_are_bound_to_correct_abi(self):
+  folder=Path('vendor/armv7');m=json.loads((folder/'manifest.json').read_text());binary=(folder/m['binary']).read_bytes()
+  self.assertEqual((binary[:4],binary[4],struct.unpack('<H',binary[18:20])[0]),(b'\x7fELF',1,40));self.assertEqual(hashlib.sha256(binary).hexdigest(),m['binary_sha256'])
+  self.assertEqual(hashlib.sha256((folder/m['archive']).read_bytes()).hexdigest(),m['install_archive_sha256'])
+  with tarfile.open(folder/m['archive']) as archive:
+   self.assertEqual(archive.extractfile('ARCH').read(),b'armv7\n');self.assertEqual(archive.extractfile('bin/quasar-bridge').read(),binary)
+  fixture=gzip.decompress((folder/m['test_fixture']).read_bytes());self.assertEqual(hashlib.sha256(fixture).hexdigest(),m['test_binary_sha256']);self.assertEqual((fixture[4],struct.unpack('<H',fixture[18:20])[0]),(1,40))
+  self.assertFalse(m['hardware_tested']);self.assertFalse(m['host_fixture_tests_passed'])
+ def test_armv7_selection_is_model_specific(self):
+  from applications import package_for,EXPERT
+  app=SimpleNamespace(private=Path('fixture'),coordinator=SimpleNamespace(profiles={HOST:{'experimental_adapter':'mango'}}))
+  self.assertEqual(package_for(app,HOST).name,'armv7')
+  app.coordinator.profiles[HOST]={'experimental_adapter':'cucumber'}
+  with patch('bridge_build.selected_package',return_value=None):self.assertEqual(package_for(app,HOST),EXPERT)
+ def test_inventory_recognizes_installed_armv7_integration(self):
+  from inventory import read_device
+  manifest=json.loads(Path('vendor/armv7/manifest.json').read_text());d=MagicMock();d.p={'experimental_adapter':'mango'}
+  def command(text,*args,**kwargs):
+   if text=='id -u':return b'0'
+   if text=='uname -m':return b'armv7l'
+   if text=='df -k /data':return b'Filesystem 1K-blocks Used Available Use% Mounted\nubi1 100000 1000 99000 1% /data\n'
+   if text=='cat /proc/device-tree/compatible':return b'yandex,mango\x00'
+   if text=='cat /system/vendor/quasar/version_full':return b'0.377.1.17.4889504775.20261125.307'
+   if text=='cat /proc/cmdline':return ('androidboot.deviceid='+ID).encode()
+   if text=='cat /proc/mounts':return b'ubi0:rootfs / ubifs ro,relatime 0 0'
+   if 'sha256sum /data/opt/quasar-bridge/app/bin/quasar-bridge' in text:return (manifest['binary_sha256']+' binary').encode()
+   if '/app/VERSION' in text:return b'0.8.2'
+   return b'{}' if '.json' in text or 'quasar.cfg' in text else b''
+  d.run.side_effect=command;d.read.side_effect=lambda path:command('cat '+path)
+  with tempfile.TemporaryDirectory() as tmp,patch('model_adapters.application_identity',return_value={'platform':'mango'}),patch('bridge_build.selected_package',return_value=None),patch('cleanup.preview',return_value={}),patch('inventory.socket.create_connection',side_effect=OSError):
+   info=read_device(d,{'host':HOST},private=Path(tmp))
+  self.assertTrue(info['act_supported']);self.assertFalse(info['expert_update_available']);self.assertEqual(info['expert_integration_version'],'0.2.2-armv7')
+
+class ApplicationBoundaryTests(unittest.TestCase):
+ def test_direct_application_request_cannot_skip_experimental_guard(self):
+  from server import Application
+  with tempfile.TemporaryDirectory() as tmp,patch('server.subnets',return_value=[]),patch('configuration.Configuration.autofill'),patch('configuration.Configuration.write'),patch('server.secure_directory'):
+   app=Application(tmp);app.coordinator.profile(dict(host=HOST,device_id=ID,experimental_adapter='cucumber',experimental_consent=True))
+   with patch('core.Device'),patch('model_adapters.application_identity',side_effect=WizardError('Fixture model guard')),patch('app_install.install_application') as install:
+    app.work({'action':'install-application','host':HOST,'application':'chatgpt'})
+   install.assert_not_called();self.assertIn('Fixture model guard',app.error)
+ def test_tester_report_endpoint_requires_local_token(self):
+  import http.server,threading,urllib.request,urllib.error
+  from server import handler
+  report=MagicMock(return_value={'schema':1,'adapter':'cucumber'})
+  app=SimpleNamespace(token='fixture-token',experimental=SimpleNamespace(report=report))
+  server=http.server.ThreadingHTTPServer(('127.0.0.1',0),handler(app));thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start();url='http://127.0.0.1:'+str(server.server_port)+'/api/test-report?host='+HOST
+  try:
+   with self.assertRaises(urllib.error.HTTPError):urllib.request.urlopen(url,timeout=3)
+   report.assert_not_called()
+   with urllib.request.urlopen(urllib.request.Request(url,headers={'X-Wizard-Token':'fixture-token'}),timeout=3) as response:self.assertEqual(json.load(response),{'schema':1,'adapter':'cucumber'})
+   report.assert_called_once_with(HOST)
+  finally:server.shutdown();server.server_close();thread.join(2)
+
+if __name__=='__main__':unittest.main()

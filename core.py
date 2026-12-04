@@ -278,6 +278,9 @@ class Coordinator:
             job=json.loads(f.read_text(encoding='utf-8'));self.jobs[job['id']]=job
     def profile(self,data):
         host=validate_host(data['host']);p={k:str(data.get(k,'')) for k in ['name','host','key','known_hosts','alias','device_id','model_id']};p['port']=int(data.get('port',2222));p['username']=str(data.get('username') or 'root')
+        from model_adapters import MODELS as EXPERIMENTAL
+        adapter=data.get('experimental_adapter','');require(not adapter or adapter in EXPERIMENTAL,'Неизвестная экспериментальная модель.')
+        p.update(experimental_adapter=adapter,experimental_consent=data.get('experimental_consent') is True)
         require(1<=p['port']<=65535,'Неверный SSH-порт.');require(len(p['name'])<=100,'Слишком длинное имя.')
         if self.profiles.get(host,{}).get('wifi_mac'):p['wifi_mac']=self.profiles[host]['wifi_mac']
         self.profiles[host]=p;self.persist_profiles();return p

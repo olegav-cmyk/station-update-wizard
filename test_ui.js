@@ -104,4 +104,26 @@ run("state.busy=true;renderInitialSetup(device())");assert.equal(document.getEle
 run("state.busy=false;state.station_operations={[selectedHost]:{action:'check-update-access',status:'error',error:'ADB preflight failed'}};renderWorkflowActivity()");assert.match(document.getElementById('step-update-activity').text,/ADB preflight failed/);
 assert.doesNotMatch(fs.readFileSync(__dirname+'/web/index.html','utf8'),/wifi-bind-account/);
 assert.match(fs.readFileSync(__dirname+'/web/assets/app.js','utf8'),/bind_account:true/);
-(async()=>{run("document.getElementById('station-dialog').open=true");await run("action('update-station',{host:selectedHost})");assert.match(box.text,/offline/);context.fetch=async()=>({ok:true,json:async()=>({version:'0.5.0'})});await run('poll()');assert.match(document.getElementById('status').textContent,/run-wizard/);assert.equal(await run("action('install-application',{host:selectedHost,application:'deepseek'})"),false);console.log(uiChecks+' UI assertions passed')})().catch(error=>{console.error(error);process.exitCode=1});
+(async()=>{run("document.getElementById('station-dialog').open=true");await run("action('update-station',{host:selectedHost})");assert.match(box.text,/offline/);context.fetch=async()=>({ok:true,json:async()=>({version:'0.5.0'})});await run('poll()');assert.match(document.getElementById('status').textContent,/run-wizard/);assert.equal(await run("action('install-application',{host:selectedHost,application:'deepseek'})"),false);
+// Experimental routes cannot expose a stable model's firmware controls.
+run("selectedHost='192.168.1.30';state={busy:false,devices:[{host:selectedHost,name:'Fixture Midi',root:true,ssh_connected:true,platform:'cucumber',experimental_program_ready:true,programs_verified:true,profile:{experimental_adapter:'cucumber',experimental_consent:true},programs:[]}],jobs:[],experimental:{models:[{key:'cucumber',name:'Миди',route:'dns',source:'https://github.com/Marker284/yandex-station-extended'}],sessions:{}}};renderStation()");
+assert.equal(document.getElementById('experimental-root').hidden,false);
+assert.equal(document.getElementById('root-details').hidden,true);
+assert.equal(document.getElementById('root-nav-link').textContent,'3 · Root и SSH');
+assert.doesNotMatch(document.getElementById('phone-next-step').textContent,/\.369/);
+assert.match(document.getElementById('firmware-actions').text,/ещё не реализовано/);
+assert.doesNotMatch(document.getElementById('initial-install-actions').text,/Установить .369/);
+assert.match(document.getElementById('experimental-root').text,/Проверить ADB и модель/);
+assert.match(document.getElementById('experimental-root').text,/отчёт тестера без секретов/);
+assert.equal(document.getElementById('bridge-actions').querySelector('button').disabled,false);
+assert.equal(document.getElementById('amnezia-actions').querySelector('button').disabled,true);
+run("state.devices[0].experimental_program_ready=false;renderStation()");
+assert.equal(document.getElementById('bridge-actions').querySelector('button').disabled,true);
+run("state.devices[0].profile={};state.devices[0].platform='yandexmini_2';renderStation()");
+assert.equal(document.getElementById('experimental-root').hidden,true);
+assert.match(document.getElementById('root-step-title').text,/\.369/);
+
+
+const actualHTML=fs.readFileSync(__dirname+'/web/index.html','utf8');
+for(const id of ['pc-pairing','root-nav-link','phone-next-step','update-step-lead','profile-model','experimental-root'])assert.match(actualHTML,new RegExp('id="'+id+'"'));
+console.log(uiChecks+' UI assertions passed')})().catch(error=>{console.error(error);process.exitCode=1});

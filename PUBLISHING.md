@@ -8,9 +8,11 @@
 но не заменяет проверку содержимого перед первым commit.
 
 Исходники и документация находятся в репозитории; готовые комплекты ZIP и их
-`.sha256` прикладывайте к Releases. Версия 0.7.1 сохраняет отметку Pre-release:
+`.sha256` прикладывайте к Releases. Версия 0.8.0 сохраняет отметку Pre-release:
 реальная авторизация DeepSeek/Gemini и первичный Root других моделей ещё не проверены.
-На YNDX-00021 первичный Root, OTA .369→.377 и установка помощников проверены.
+На YNDX-00021 первичный Root, OTA .369→.377 и установка помощников проверены ранее.
+Экспериментальные модели 0.8.0 пока не имеют аппаратного подтверждения; инструкция
+сообществу — NEW_MODELS_TESTING.md.
 В описании релиза сохраните эти ограничения из NEW_ASSISTANTS.md/VERIFICATION.md.
 
 Подготовленный локальный каталог использует ветку codex/public-release,
@@ -19,14 +21,14 @@
 
 ```powershell
 git diff --cached --stat
-git commit -m "Release Station Wizard 0.7.1"
+git commit -m "Release Station Wizard 0.8.0"
 git remote add origin https://github.com/YOUR_ACCOUNT/station-update-wizard.git
 git push -u origin HEAD:main
-git tag v0.7.1
-git push origin v0.7.1
+git tag v0.8.0
+git push origin v0.8.0
 ```
 
-Замените YOUR_ACCOUNT на свой аккаунт. В Releases выберите тег v0.7.1 и прикрепите
+Замените YOUR_ACCOUNT на свой аккаунт. В Releases выберите тег v0.8.0 и прикрепите
 готовый ZIP мастера и SHA-256. Пароли или токены не вставляйте в адрес remote.
 В текущем комплекте есть бинарные компоненты; отдельный Bridge примерно26 МиБ,
 поэтому загрузка всех файлов через браузерный Upload files неудобна: его лимит
@@ -39,7 +41,7 @@ git push origin v0.7.1
 Повторная упаковка из проверенного публичного дерева:
 
 ```powershell
-python tools/package_release.py ../station-update-wizard-0.7.1.zip
+python tools/package_release.py ../station-update-wizard-0.8.0.zip
 ```
 
 Скрипт берёт только перечисленные файлы, обновляет SHA256SUMS, проверяет CRC и

@@ -1,0 +1,147 @@
+"""Explicit tester operations for non-stable models; no firmware image writes."""
+import base64,hashlib,json,os,re,time,urllib.request,uuid
+from pathlib import Path
+import paramiko
+from Crypto.PublicKey import RSA
+from core import ADB,Device,Q,WizardError,require,save,sha,disable_launch
+from model_adapters import MODELS,catalog,collect,summarize
+
+class ExperimentalModels:
+ def __init__(self,app):
+  self.app=app;self.path=app.private/'experimental-models.PRIVATE.json';self.sessions=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
+ def public(self):
+  return {'models':catalog(),'sessions':{host:{k:v for k,v in s.items() if k in ['facts','message','phase','ca_plan']} for host,s in self.sessions.items()}}
+ def set(self,host,**values):
+  self.sessions.setdefault(host,{}).update(values);save(self.path,self.sessions)
+  if values.get('message'):self.app.event('experimental',{'host':host,'message':values['message']})
+ def target(self,host,consent=False):
+  p=self.app.coordinator.profiles.get(host,{})
+  require(p.get('experimental_adapter') in MODELS,'Сначала сохраните экспериментальную модель в настройках станции.')
+  require(re.fullmatch(r'[A-Za-z0-9_-]{4,80}',p.get('device_id','')),'Укажите настоящий идентификатор станции.')
+  if consent:require(p.get('experimental_consent') is True,'Подтвердите участие в испытании выбранной модели в настройках.')
+  return p
+ def adb(self,host):
+  a=ADB(self.app.settings['adb'],host);a.diagnostics_path=self.app.private/'diagnostics'/('experimental-adb-'+uuid.uuid4().hex+'.PRIVATE.json')
+  try:a.shell('id -u',timeout=8)
+  except WizardError:a.call('connect',a.serial,timeout=12)
+  return a
+ def probe(self,host):
+  p=self.target(host);self.set(host,message='Чтение UID, модели, версии, разметки и маркеров. Ничего не записывается на станцию.')
+  a=self.adb(host);raw=collect(a.shell)
+  try:facts=summarize(raw,p['experimental_adapter'],p['device_id'])
+  except WizardError as error:
+   self.set(host,phase='probe_rejected',message=str(error),facts={'adapter':p['experimental_adapter'],'firmware':raw.get('firmware','')[:160],'architecture':raw.get('architecture','')[:30],'root':raw.get('uid')=='0','android':bool(raw.get('android')),'ssh_ready':False,'ca_ready':False,'reasons':[str(error)],'compatible_tokens':[t for t in raw.get('compatible','').split('\x00') if re.fullmatch(r'(?:yandex|amlogic),[a-z0-9._-]{1,60}',t)]});raise
+  self.set(host,facts=facts,phase='probed',message='Проверка модели завершена. '+('Доступен экспериментальный установщик SSH.' if facts['ssh_ready'] else ' '.join(facts['reasons'])))
+  folder=self.app.private/'experimental-probes';folder.mkdir(exist_ok=True);save(folder/(facts['probe_id']+'.PRIVATE.json'),raw)
+  return facts
+ def confirmed(self,host,confirmation,ack):
+  p=self.target(host,True);old=self.sessions.get(host,{}).get('facts',{})
+  require(ack is True and confirmation==old.get('probe_id'),'Подтвердите изменение именно проверенной модели и версии.')
+  fresh=self.probe(host);require(fresh['probe_id']==confirmation,'Состояние станции изменилось. Проверьте новые сведения и подтвердите заново.')
+  return p,fresh
+ def prepare_server(self,host,lan_ip,manual_dns=False):
+  from rooting import CATALOG,extract_checked
+  from core import validate_host
+  p=self.target(host,True);model=MODELS[p['experimental_adapter']];validate_host(lan_ip)
+  require(model['route'] in ['dns','dns-usb','ca'],'У этой модели отдельный внешний/Android-маршрут; локальный сервер мастера не запускается.')
+  require(not any(s.get('listening') or s.get('streaming') for s in self.app.rooting.public().values()),'Сначала остановите другой локальный сервер настройки.')
+  require(not any(s.get('status') in ['applying','configured','restore_required'] for s in self.app.router_dns.sessions.values()),'Сначала верните прежний DNS другой операции.')
+  folder=self.app.private/'root'/uuid.uuid4().hex;folder.mkdir(parents=True);kit=folder/'kit';archive=folder/'lite-kit.zip'
+  self.set(host,message='Подготовка закреплённого сервера ADB. Выдача любых прошивок запрещена.')
+  with urllib.request.urlopen(CATALOG['lite_kit_url'],timeout=40) as r:archive.write_bytes(r.read(5*1024*1024))
+  extract_checked(archive,kit);helper=folder/'lite-kit-oauth.py'
+  with urllib.request.urlopen(CATALOG['oauth_url'],timeout=30) as r:helper.write_bytes(r.read(128*1024))
+  require(sha(helper)==CATALOG['oauth_sha256'],'Изменилась закреплённая версия посредника.')
+  s={'session_id':folder.name,'host':host,'station_ip':host,'device_id':p['device_id'],'platform':p['experimental_adapter'],'mode':'adb-only','version':'adb-only','lan_ip':lan_ip,'directory':str(folder),'kit':str(kit),'phase':'prepared','approved_factory':'','message':'Только активация ADB; выдача прошивок запрещена.'}
+  save(folder/'session.json',s);self.app.rooting.sessions[host]=s
+  if not Path(self.app.settings['adb']).is_file():self.app.install_tools()
+  self.app.rooting.start(host)
+  if not manual_dns:self.app.router_dns.check(host);self.app.router_dns.apply(host)
+  self.set(host,manual_dns=manual_dns,phase='server_ready',message='Сервер ADB готов без выдачи прошивки. '+('Назначьте DNS '+lan_ip+' только этой станции.' if manual_dns else 'DNS выбранной станции настроен.')+' Настройте станцию через приложение по алгоритму модели, затем нажмите проверку ADB.')
+ def install_ssh(self,host,confirmation,ack):
+  from rooting import ASSETS,CATALOG
+  p,facts=self.confirmed(host,confirmation,ack);require(facts['ssh_ready'],' '.join(facts['reasons']))
+  a=self.adb(host);folder=self.app.private/'experimental-backups'/uuid.uuid4().hex;folder.mkdir(parents=True);stage='/data/opt/wizard-experimental-'+folder.name
+  paths={'launch':Q+'/launch.json','ota-key':Q+'/ota_script.pub','ota-script':Q+'/device_ota_update.sh','ssh-init':'/etc/init.d/S99zdropbear','authorized':'/root/.ssh/authorized_keys'}
+  originals={}
+  for name,path in paths.items():
+   data=a.shell('if test -f '+path+'; then cat '+path+'; fi');originals[name]=data;(folder/(name+'.original.PRIVATE')).write_bytes(data)
+  require(originals['launch'] and originals['ota-key'] and originals['ota-script'],'Не подтверждён штатный механизм OTA. Изменения не выполнялись.')
+  require(not originals['ssh-init'] or hashlib.sha256(originals['ssh-init']).hexdigest()==sha(ASSETS/'S99zdropbear.fixed'),'Обнаружен другой SSH-hook. Используйте существующий SSH или разберите автозапуск вручную.')
+  require(b'apply_packed_ota' in originals['ota-script'] or b'swupdate' in originals['ota-script'] or originals['ota-script']==b'#!/bin/sh\nexit 1\n','Неизвестный OTA-applier. SSH/OTA не изменялись.')
+  launch=disable_launch(originals['launch']);blocked=RSA.generate(2048).public_key().export_key()
+  config=self.app.configuration.data['default_ssh'];key=Path(os.path.expandvars(os.path.expanduser(config.get('key') or str(self.app.private/'station-client-key'))))
+  if not key.is_file():
+   key=self.app.private/'station-client-key';paramiko.RSAKey.generate(3072).write_private_key_file(str(key));config['key']=str(key)
+  public=paramiko.PKey.from_path(key);line=public.get_name()+' '+public.get_base64()
+  existing=originals['authorized'].decode();authorized=existing.rstrip()+'\n' if existing else ''
+  if not any(x.split()[:2]==line.split() for x in existing.splitlines()):authorized+=line+' station-wizard\n'
+  payload={'authorized_keys':authorized.encode(),'launch.json':launch,'ota_script.pub':blocked,'device_ota_update.sh':b'#!/bin/sh\nexit 1\n'}
+  for name in ['dropbear','dropbearkey','S99zdropbear.fixed']:
+   require(sha(ASSETS/name)==CATALOG['assets_sha256'][name],'Изменился комплект SSH.');payload[name]=(ASSETS/name).read_bytes()
+  save(folder/'manifest.PRIVATE.json',{'facts':facts,'stage':stage,'original_sha256':{n:hashlib.sha256(v).hexdigest() for n,v in originals.items()},'payload_sha256':{n:hashlib.sha256(v).hexdigest() for n,v in payload.items()}})
+  for name in ['dropbear','dropbearkey']:
+   current=a.shell('if test -f /data/opt/bin/'+name+'; then sha256sum /data/opt/bin/'+name+'; fi').decode().split()
+   require(not current or current[0]==hashlib.sha256(payload[name]).hexdigest(),'Установлен другой '+name+'. Автоматическая замена запрещена.')
+  a.shell('umask 077; mkdir -p '+stage)
+  for name,data in payload.items():(folder/name).write_bytes(data);a.put(folder/name,stage+'/'+name)
+  require(b'ABI_OK' in a.shell('set -eu; chmod 755 '+stage+'/dropbear '+stage+'/dropbearkey; '+stage+'/dropbearkey -t ed25519 -f '+stage+'/abi-test.key >/dev/null 2>&1; '+stage+'/dropbear -h 2>&1 | grep -F Dropbear >/dev/null; echo ABI_OK'),'Комплектный Dropbear не запускается с этим ABI. Система не менялась.')
+  guards='\n'.join('test "$(sha256sum '+path+' | cut -d " " -f 1)" = '+hashlib.sha256(originals[name]).hexdigest() for name,path in paths.items() if originals[name])
+  marker_commands='\n'.join('test -e '+m+' || touch '+m+'; chattr +i '+m for m in facts['markers'])
+  script=f'''set -eu
+test "$(id -u)" = 0
+test "$(cat /proc/sys/kernel/random/boot_id)" = {facts['boot_id']}
+test "$(cat {Q}/version_full)" = {facts['firmware']}
+{guards}
+trap 'sync; mount -o remount,ro / || true' EXIT
+mkdir -p /data/quasar /data/opt/bin /data/opt/etc/dropbear
+{marker_commands}
+for f in dropbear dropbearkey; do
+ if test ! -f /data/opt/bin/$f; then cp {stage}/$f /data/opt/bin/$f; chmod 755 /data/opt/bin/$f; fi
+done
+if test ! -s /data/opt/etc/dropbear/hk_ed25519; then /data/opt/bin/dropbearkey -t ed25519 -f /data/opt/etc/dropbear/hk_ed25519; fi
+mount -o remount,rw /
+mkdir -p /root/.ssh; chmod 700 /root/.ssh
+cp {stage}/authorized_keys /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys
+cp {stage}/S99zdropbear.fixed /etc/init.d/S99zdropbear; chmod 755 /etc/init.d/S99zdropbear
+cp {stage}/launch.json {Q}/launch.json
+cp {stage}/ota_script.pub {Q}/ota_script.pub
+cp {stage}/device_ota_update.sh {Q}/device_ota_update.sh; chmod 755 {Q}/device_ota_update.sh
+sync; mount -o remount,ro /
+/etc/init.d/S99zdropbear start
+echo EXPERIMENTAL_SSH_WRITTEN
+'''
+  (folder/'setup.sh').write_text(script,encoding='utf-8',newline='\n');a.put(folder/'setup.sh',stage+'/setup.sh')
+  self.set(host,phase='writing',message='Закрепление SSH и блокировка OTA. Оригиналы и SHA-256 сохранены на ПК.')
+  require(b'EXPERIMENTAL_SSH_WRITTEN' in a.shell('sh '+stage+'/setup.sh',timeout=90),'Изменения требуют проверки; сохранены оригиналы на ПК.')
+  output=a.shell('/data/opt/bin/dropbearkey -y -f /data/opt/etc/dropbear/hk_ed25519').decode();host_line=next((x for x in output.splitlines() if x.startswith('ssh-ed25519 ')),'');require(host_line,'Не получен host key через проверенный Root ADB.')
+  alias='station-'+facts['device_id'];known=self.app.private/'station-known_hosts';keys=paramiko.HostKeys(str(known)) if known.is_file() else paramiko.HostKeys();hostkey=paramiko.Ed25519Key(data=base64.b64decode(host_line.split()[1]))
+  require(not keys.lookup(alias) or keys.lookup(alias).get('ssh-ed25519')==hostkey,'SSH host key изменился. Старая привязка сохранена; проверьте сброс и ключ отдельно.')
+  keys.add(alias,'ssh-ed25519',hostkey);keys.save(str(known));p.update(key=str(key),known_hosts=str(known),alias=alias,port=2222,username='root');self.app.coordinator.profile(p)
+  with Device(p) as d:require(d.run('id -u').strip()==b'0','Новый SSH не подтвердил Root.')
+  self.set(host,phase='rebooting',expected_boot_id=facts['boot_id'],expected_ota_key=hashlib.sha256(blocked).hexdigest(),message='SSH подключён по ключу. Контрольная перезагрузка; питание не отключать.')
+  a.shell('sync; reboot',timeout=15);self.verify_boot(host,wait=True)
+ def verify_boot(self,host,wait=False):
+  p=self.target(host,True);s=self.sessions.get(host,{})
+  require(s.get('expected_boot_id'),'Нет подготовленной контрольной перезагрузки.')
+  error=None
+  for _ in range(40 if wait else 1):
+   try:
+    with Device(p) as d:
+     raw=collect(d.run);facts=summarize(raw,p['experimental_adapter'],p['device_id']);require(facts['ssh_ready'],'SSH/постоянный корень не подтверждены.')
+     require(facts['boot_id'] and facts['boot_id']!=s['expected_boot_id'],'Ожидается новая загрузка.')
+     require(b'--updatesd' not in d.read(Q+'/launch.json') and hashlib.sha256(d.read(Q+'/ota_script.pub')).hexdigest()==s['expected_ota_key'],'Блокировка OTA не подтверждена.')
+    if self.app.rooting.sessions.get(host):
+     if self.sessions.get(host,{}).get('manual_dns'):
+      self.set(host,message='SSH проверен. Верните ручной DNS, затем остановите сервер настройки в шаге 1.')
+     else:self.app.rooting.restore_station_dns(host,p);self.app.rooting.stop(host)
+    self.set(host,phase='complete',facts=facts,message='После перезагрузки подтверждены модель, Root, SSH по ключу и блокировка OTA. Голос и стабильность проверяет тестер.');self.app.refresh([host]);return
+   except Exception as e:
+    error=e
+    if wait:time.sleep(3)
+  self.set(host,phase='verify_required',message='Нужна проверка после перезагрузки. Повторная запись не выполняется; оригиналы на ПК сохранены.')
+  raise WizardError('Не подтверждён итог перезагрузки: '+str(error))
+ def report(self,host):
+  p=self.target(host);s=self.sessions.get(host,{});f=s.get('facts',{});d=self.app.coordinator.devices.get(host,{})
+  # Construct an allowlisted report, never redact arbitrary private logs by regex.
+  return {'schema':1,'wizard':'0.8.0','community':'Испытатели Алисы AI','adapter':p['experimental_adapter'],'source':next(x['source'] for x in catalog() if x['key']==p['experimental_adapter']),'phase':s.get('phase'),'facts':{k:f.get(k) for k in ['adapter','firmware','architecture','root','android','compatible_tokens','markers','ssh_ready','reasons','voice','ca_ready']},'root_filesystem':{k:f.get('mount',{}).get(k) for k in ['type','readonly']},'inventory':{k:d.get(k) for k in ['firmware','root','ssh_connected','ota_blocked','bridge','programs_verified']},'voice_test':'Тестер дописывает результат: штатная Алиса; каждый помощник; 24×18=432, +10=442; перезагрузка.','privacy':'IP, MAC, device_id, аккаунты, ключи, пароли, сырые журналы и разговоры не включены.'}

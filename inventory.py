@@ -33,6 +33,9 @@ def read_device(d,info,jobs=None,private=None):
     uid=d.run('id -u').decode().strip();info['root']=uid=='0' if uid.isdigit() else None;info['access']='ssh';info['ssh_connected']=True
     compatible=d.read('/proc/device-tree/compatible').decode(errors='replace')
     info['platform']='yandexmini_2' if ('mini2' in compatible or 'mini-2' in compatible) else 'yandexmidi' if 'station-midi' in compatible and 'cucumber' not in compatible else info.get('platform','')
+    from model_adapters import detect,MODELS as EXPERIMENTAL
+    detected=detect(compatible)
+    if detected:info.update(platform=detected,experimental_detected=detected,model=EXPERIMENTAL[detected]['name'])
     fw=d.read(Q+'/version_full').decode().strip();info['firmware']=fw
     cmd=d.read('/proc/cmdline').decode();m=re.search(r'(?:^|\s)androidboot\.deviceid=([A-Za-z0-9_-]+)',cmd)
     if m:info['device_id']=m[1]
@@ -45,7 +48,10 @@ def read_device(d,info,jobs=None,private=None):
     modes=re.findall(r'^\s*(?:export\s+)?QUASAR_EXPERT_MODE=(expert|act)\s*$',env,re.M);info['expert_mode']=modes[-1] if modes else 'expert'
     manifest=json.loads((Path(__file__).parent/'vendor/expert/manifest.json').read_text(encoding='utf-8'))
     from bridge_build import selected_package
-    selected=selected_package(private,info.get('device_id'));target_manifest=json.loads((selected/'manifest.json').read_text(encoding='utf-8')) if selected else manifest
+    selected=selected_package(private,info.get('device_id'))
+    if d.p.get('experimental_adapter')=='mango':
+        manifest=json.loads((Path(__file__).parent/'vendor/armv7/manifest.json').read_text(encoding='utf-8'));selected=None
+    target_manifest=json.loads((selected/'manifest.json').read_text(encoding='utf-8')) if selected else manifest
     digest=d.run('if test -f /data/opt/quasar-bridge/app/bin/quasar-bridge; then sha256sum /data/opt/quasar-bridge/app/bin/quasar-bridge; fi').decode().split()
     matched=next((m for m in [target_manifest,manifest] if digest and m['binary_sha256']==digest[0]),None)
     info['act_supported']=bool(matched and matched.get('act_support_revision')==1)
@@ -59,7 +65,13 @@ def read_device(d,info,jobs=None,private=None):
     for marker,label,id_ in [('bin/dropbear','SSH (Dropbear)','ssh'),('amneziawg-chatgpt-proxy','AmneziaWG'+(' — выключена' if 'VPN_DISABLED' in facts else ''),'amnezia'),('bin/opkg','Entware','entware')]:
         if marker in facts:info['additional_programs'].append({'id':id_,'name':label})
     info['ota_blocked']=b'--updatesd' not in d.read(Q+'/launch.json')
-    info['rootfs_ro']=b'ubi0:rootfs / ubifs ro,' in d.read('/proc/mounts')
+    from model_adapters import readonly_root,application_identity
+    info['rootfs_ro']=readonly_root(d.read('/proc/mounts'))
+    info['experimental_program_ready']=False
+    if d.p.get('experimental_adapter'):
+        try:
+            identity=application_identity(d);info.update(platform=identity['platform'],experimental_program_ready=True)
+        except WizardError:pass
     info['architecture']=d.run('uname -m').decode().strip()
     try:
         from wifi_pairing import mac

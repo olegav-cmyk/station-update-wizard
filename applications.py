@@ -2,12 +2,14 @@
 import asyncio,copy,hashlib,importlib.util,json,os,re,select,socket,socketserver,tarfile,threading,time,urllib.parse,uuid,webbrowser
 from pathlib import Path
 from core import Device,Q,WizardError,require,save,sha,free_bytes
+from model_adapters import application_identity,readonly_root
 
 PACKAGE=Path(__file__).resolve().parent;EXPERT=PACKAGE/'vendor/expert'
 spec=importlib.util.spec_from_file_location('bundled_expert',EXPERT/'wizard_core.py');expert=importlib.util.module_from_spec(spec);spec.loader.exec_module(expert)
 
 def package_for(app,host):
     from bridge_build import selected_package
+    if app.coordinator.profiles.get(host,{}).get('experimental_adapter')=='mango':return PACKAGE/'vendor/armv7'
     return selected_package(app.private,app.coordinator.profiles.get(host,{}).get('device_id')) or EXPERT
 
 def configure_chat(config,model,reasoning):
@@ -51,11 +53,12 @@ def install_act_support(app,host,mode,package_override=None):
     require(mode in ['expert','act',None],'Неизвестный режим.')
     c=app.coordinator;require(host in c.profiles,'Сохраните подключение.')
     require(not any(j.get('host')==host and j.get('phase') in ['installing','waiting','recovering','interrupted','verify_failed','error'] for j in c.jobs.values()),'Сначала завершите обновление или восстановление.')
-    package=Path(package_override) if package_override else package_for(app,host);binary=package/'quasar-bridge-arm64';manifest=json.loads((package/'manifest.json').read_text(encoding='utf-8'))
+    package=Path(package_override) if package_override else package_for(app,host);manifest=json.loads((package/'manifest.json').read_text(encoding='utf-8'));binary=package/manifest.get('binary','quasar-bridge-arm64')
     require(manifest.get('act_support_revision')==1 and sha(binary)==manifest['binary_sha256'],'В комплекте нет проверенной сборки Действуй.')
     folder=app.private/'application-backups'/('act-'+uuid.uuid4().hex);stage='/data/opt/quasar-bridge/act-upgrade-'+folder.name[4:];folder.mkdir(parents=True)
     with Device(c.profiles[host]) as d:
-        require(d.run('id -u').strip()==b'0' and d.run('uname -m').strip()==b'aarch64','Нужен Root по SSH и ARM64.')
+        expected_arch='armv7l' if manifest.get('architecture')=='linux-armv7' else 'aarch64'
+        require(d.run('id -u').strip()==b'0' and d.run('uname -m').decode().strip()==expected_arch,'Нужны Root SSH и архитектура выбранного модельного пакета.')
         require(d.run('fw_printenv -n boot_to_recovery').strip()==b'0','Выполняется OTA.')
         require(b'--updatesd' not in d.read(Q+'/launch.json'),'Перед обновлением Bridge отключите автоматическое OTA.')
         for p in (['/data/opt/alice-expert/auth.json','/data/opt/alice-expert/session.json'] if mode is not None else [])+['/data/opt/quasar-bridge/app/control.sh']:
@@ -123,12 +126,13 @@ def update_expert(app,host):
     return mode
 
 def ensure_bridge(app,host):
-    profile=app.coordinator.profiles[host];package=package_for(app,host);archive=package/'bridge-arm64.tar.gz';manifest=json.loads((package/'manifest.json').read_text(encoding='utf-8'))
+    profile=app.coordinator.profiles[host];package=package_for(app,host);manifest=json.loads((package/'manifest.json').read_text(encoding='utf-8'));archive=package/manifest.get('archive','bridge-arm64.tar.gz')
     require(sha(archive)==manifest['install_archive_sha256'],'Повреждён установочный архив Bridge.')
     with Device(profile) as d:
-        info=d.identity();require(info['firmware'] in expert.SUPPORTED_FW,'Эта прошивка ещё не проверена для установки программ.')
+        info=application_identity(d);require(info.get('experimental') or info['firmware'] in expert.SUPPORTED_FW,'Эта прошивка ещё не проверена для установки программ.')
         if info['bridge']:return
-        require(d.run('uname -m').strip()==b'aarch64','Установочный пакет предназначен для ARM64.')
+        expected_arch='armv7l' if manifest.get('architecture')=='linux-armv7' else 'aarch64'
+        require(d.run('uname -m').decode().strip()==expected_arch,'Архитектура установочного пакета не совпала с ядром.')
         free=int(d.run('df -k /data').decode().splitlines()[-1].split()[3])*1024;require(free>38*1024*1024,'Для первичной установки Bridge нужно не менее 38 МиБ свободного места.')
         with tarfile.open(archive) as tf:
             for item in tf:
@@ -136,7 +140,19 @@ def ensure_bridge(app,host):
         folder=app.private/'application-backups'/uuid.uuid4().hex;folder.mkdir(parents=True);stage='/data/opt/wizard-app-'+folder.name
         for name,path in [('quasar.cfg',Q+'/quasar.cfg'),('launch.json',Q+'/launch.json')]: (folder/name).write_bytes(d.read(path))
         app.event('application',{'host':host,'message':'Установка Quasar Bridge 0.8.2'})
-        d.run('umask 077; mkdir -p '+stage+'/package');d.put(archive,stage+'/release.tar.gz')
+        d.run('umask 077; mkdir -p '+stage+'/package')
+        if manifest.get('test_fixture'):
+            fixture=package/manifest['test_fixture'];require(sha(fixture)==manifest['test_fixture_sha256'],'Повреждён пакет ARMv7-тестов.')
+            require(free_bytes(d)>manifest['test_binary_bytes']+fixture.stat().st_size+6*1048576,'Для проверки ARMv7-пакета требуется больше свободного места; установка не запускалась.')
+            app.event('application',{'host':host,'message':'Проверка ARMv7 и протоколов на станции; рабочий Bridge ещё не заменялся…'})
+            try:
+                d.put(fixture,stage+'/provider-tests.gz');d.run('gzip -dc '+stage+'/provider-tests.gz > '+stage+'/provider-tests; chmod 700 '+stage+'/provider-tests')
+                require(d.run('sha256sum '+stage+'/provider-tests').decode().split()[0]==manifest['test_binary_sha256'],'ARMv7-тест повреждён.')
+                result=d.run('GOMAXPROCS=1 GOMEMLIMIT=64MiB '+stage+"/provider-tests -test.v -test.run='Test(APIProvider|Expert|Act|Dual)' -test.timeout=100s 2>&1; test_rc=$?; printf '\\nWIZARD_TEST_EXIT=%s\\n' \"$test_rc\"",timeout=115)
+                (folder/'armv7-tests.PRIVATE.log').write_bytes(result)
+                require(b'WIZARD_TEST_EXIT=0' in result and b'PASS' in result and all(n in result for n in [b'TestAPIProviderProtocols',b'TestActProtocolBothModesAndFallbackRefused',b'TestExpertAuthRenewalPersists']),'Обязательные ARMv7-тесты не прошли; Bridge не устанавливался.')
+            finally:d.run('rm -f '+stage+'/provider-tests '+stage+'/provider-tests.gz')
+        d.put(archive,stage+'/release.tar.gz')
         script=f'''set -eu
 trap 'sync; mount -o remount,ro / || true' EXIT
 gzip -dc {stage}/release.tar.gz | tar xf - -C {stage}/package
@@ -157,7 +173,7 @@ def wait_boot(profile):
     for _ in range(35):
         try:
             with Device(profile) as d:
-                require(b'ubi0:rootfs / ubifs ro,' in d.read('/proc/mounts'),'После загрузки корень не RO.')
+                require(readonly_root(d.read('/proc/mounts')),'После загрузки корень не RO.')
                 require(b'Bridge healthy' in d.run('sh /data/opt/quasar-bridge/app/control.sh status'),'Bridge не готов.')
                 return
         except Exception:time.sleep(3)
@@ -259,6 +275,7 @@ class ProviderManager:
         require(self.browser is not None and self.sessions.get(host,{}).get('status')=='authorized','Сначала подтвердите аккаунт Яндекса.')
         login,auth,session=self.browser.submit(self.browser.capture()).result(100);require(login==self.sessions[host].get('account'),'Аккаунт изменился. Подтвердите вход заново.')
         ensure_bridge(self.app,host);p=self.app.coordinator.profiles[host];config={'ssh_key':p['key']}
+        with Device(p) as checked:approved=application_identity(checked)
         with Device(p) as d:
             before=d.read('/data/opt/quasar-bridge/config.json');cfg,_=configure_expert_mode(json.loads(before),'','expert')
             folder=self.app.private/'application-backups'/uuid.uuid4().hex;folder.mkdir(parents=True);(folder/'config.before.json').write_bytes(before);save(folder/'config.expert.json',cfg);d.put(folder/'config.expert.json','/data/opt/quasar-bridge/config.json')
@@ -274,6 +291,8 @@ class ProviderManager:
                 present=self.command(c,'if test -f /data/opt/quasar-bridge/chatgpt-auth.json; then echo YES; fi').strip()==b'YES'
                 return {'expert':answer,'chatgpt':self.query(c,'спроси у чата, сколько будет два плюс два? Ответь числом.') if present else {'not_installed':True},'auth_state':'signed_in','alice_default':health.get('routing_default_route')=='yandex'}
         install=IntegratedInstaller(package_for(self.app,host),self.app.private/'expert',config,lambda name,text:self.app.event('application',{'host':host,'message':text}))
+        if approved.get('experimental'):
+            install.extra_firmware={approved['firmware']};install.extra_architectures={'armv7l'} if p.get('experimental_adapter')=='mango' else set()
         try:
             result=install.apply({'host':host,'name':p.get('name',host),'port':p.get('port',2222),'known_hosts':p['known_hosts'],'host_alias':p.get('alias','')},auth,session,reboot=False)
             activate_voice(self.app,host,folder)

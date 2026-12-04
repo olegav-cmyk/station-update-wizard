@@ -83,7 +83,10 @@ class RootManager:
         s=self.sessions[host];require(s['phase'] in ['prepared','stopped'],'Сначала подготовьте образ Root.');require(os.name=='nt','Root-стенд этой версии запускается из Windows.')
         require(not self.public().get(host,{}).get('listening'),'Предыдущий стенд ещё останавливается.')
         folder=Path(s['directory']);fw=Path(s['kit'])/'firmware'/s['platform']/(s['version']+'.zip')
-        require(sha(fw)==CATALOG['models'][s['platform']]['sha256'],'Образ Root изменился. Повторно подготовьте его.')
+        if s.get('mode')=='adb-only':
+            from model_adapters import MODELS as EXPERIMENTAL
+            require(s['platform'] in EXPERIMENTAL and not s.get('approved_factory'),'Неверная сессия ADB без прошивки.')
+        else:require(sha(fw)==CATALOG['models'][s['platform']]['sha256'],'Образ Root изменился. Повторно подготовьте его.')
         s['approved_factory']='';save(folder/'session.json',s)
         for old in ['stop.request','observed.json']:(folder/old).unlink(missing_ok=True)
         # Fixed helper and a private JSON path; no credentials are put on the command line.
@@ -100,7 +103,7 @@ class RootManager:
         s.update(phase='running',message='Стенд в режиме наблюдения. Выполните модельный сброс и настройте Wi-Fi в «Доме с Алисой». Прошивка пока не разрешена.')
         save(Path(s['directory'])/'session.json',s)
     def approve(self,host,factory,confirmation,ack):
-        s=self.sessions[host];require(s['phase']=='running','Root-стенд не запущен.');observed=json.loads((Path(s['directory'])/'observed.json').read_text(encoding='utf-8'))
+        s=self.sessions[host];require(s.get('mode')!='adb-only','Этот сервер не выдаёт прошивки.');require(s['phase']=='running','Root-стенд не запущен.');observed=json.loads((Path(s['directory'])/'observed.json').read_text(encoding='utf-8'))
         live=self.public().get(host,{});require(live.get('listening') and live.get('helper_current'),'Перезапустите наблюдение: нужен работающий стенд текущей версии.')
         require(ack is True and confirmation==s['version'],'Подтвердите последствия сброса и полную версию образа.')
         require(factory==observed.get('factory') and observed.get('device_id')==s['device_id'] and observed.get('platform')==s['platform'],'Нет подтверждённого запроса выбранной колонки.')

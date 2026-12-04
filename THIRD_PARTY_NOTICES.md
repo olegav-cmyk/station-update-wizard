@@ -34,3 +34,15 @@
   https://github.com/gozaltech/alicectl/tree/e0b1438e63f407bc79992264d7d712f4cd3cb917
   (MIT). setup_account.py — собственная реализация протокола; пользовательские
   токены в комплект не входят.
+
+- Алгоритмы новых моделей исследованы по yandex-station-extended, ревизия
+  9212b669a56feb98a0f73022b151fe442db46089, Марк Писаренко (hackalice), CC BY 4.0.
+  https://github.com/Marker284/yandex-station-extended ; в NEW_MODELS_TESTING.md
+  приведены сокращённые адаптированные описания. Автоматика Python написана заново.
+- Публичный корень AAA Certificate Services взят из закреплённого lite-kit,
+  certs/root-aaa.pem. SHA-256 DER: d7a7a0fb5d7e2731d771e9484ebcdef71d5f0c3e0a2948782bc83ee0ea699ef4.
+  В архиве нет приватного ключа этого корня. Применяется только к собственному CA
+  целевой factory/retail после отдельного подтверждения.
+- Пакет vendor/armv7 — Quasar Bridge 0.8.2 из тех же соответствующих исходников,
+  с GOARCH=arm/GOARM=7. Лицензии, патч и corresponding-source.zip находятся в
+  vendor/expert и в установочном архиве ARMv7. Скрипт сборки — tools/build_armv7.py.

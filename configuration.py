@@ -46,7 +46,7 @@ class Configuration:
             if key=='router' and 'password' in incoming:incoming['password_protected']=protect(str(incoming.pop('password')))
             if key=='profiles':
                 for host,p in incoming.items():
-                    validate_host(host);require(isinstance(p,dict),'Неверный профиль.');incoming[host]={k:v for k,v in p.items() if k in ['name','host','port','username','key','known_hosts','alias','device_id','model_id','wifi_mac']};incoming[host]['host']=host
+                    validate_host(host);require(isinstance(p,dict),'Неверный профиль.');incoming[host]={k:v for k,v in p.items() if k in ['name','host','port','username','key','known_hosts','alias','device_id','model_id','wifi_mac','experimental_adapter','experimental_consent']};incoming[host]['host']=host
             if key=='bridge_build':
                 require(set(incoming)<=set(['go_path','module_cache']) and all(isinstance(v,str) for v in incoming.values()),'Неверные настройки сборки Bridge.')
             self.data.setdefault(key,{}).update(incoming)

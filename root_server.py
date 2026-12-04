@@ -11,6 +11,11 @@ def request_policy(session,client,path):
     if client!=session['station_ip']:return 'deny'
     if q.get('device_id') and q['device_id']!=[session['device_id']]:return 'deny'
     if q.get('platform') and q['platform']!=[session['platform']]:return 'deny'
+    if session.get('mode')=='adb-only':
+        if 'check_updates' in parsed.path or 'allow_update' in parsed.path:return 'no-update'
+        if parsed.path.startswith('/ota/'):return 'deny'
+        if 'get_sync_info' in parsed.path and q.get('device_id')!=[session['device_id']]:return 'deny'
+        return 'allow'
     if 'check_updates' in parsed.path or 'allow_update' in parsed.path:
         if q.get('device_id')!=[session['device_id']] or q.get('platform')!=[session['platform']]:return 'no-update'
         version=q.get('version',[''])[0]
@@ -22,7 +27,8 @@ def request_policy(session,client,path):
     return 'allow'
 
 def run(path):
-    path=Path(path);session=json.loads(path.read_text(encoding='utf-8'));validate_host(session['station_ip']);validate_host(session['lan_ip']);require(session['platform'] in CATALOG['models'],'Неизвестная модель Root.')
+    path=Path(path);session=json.loads(path.read_text(encoding='utf-8'));validate_host(session['station_ip']);validate_host(session['lan_ip']);from model_adapters import MODELS as EXPERIMENTAL
+    require(session['platform'] in (EXPERIMENTAL if session.get('mode')=='adb-only' else CATALOG['models']),'Неизвестная модель Root.')
     kit=Path(session['kit']);root=path.parent;lock=threading.RLock();state={'factory':'','streaming':False,'listening':False,'message':'Запуск стенда','helper_revision':HELPER_REVISION,'heartbeat':time.time()}
     def publish(**data):
         with lock:state.update(data);save(root/'observed.json',state)
@@ -48,15 +54,16 @@ def run(path):
             nonlocal active
             current=json.loads(path.read_text(encoding='utf-8'))
             with lock:
-                if (root/'stop.request').exists() or self.client_address[0]!=current['station_ip'] or not current.get('approved_factory'):self._send_json(b'{"error":"ota_not_authorized"}',code=403);return True
+                if current.get('mode')=='adb-only' or (root/'stop.request').exists() or self.client_address[0]!=current['station_ip'] or not current.get('approved_factory'):self._send_json(b'{"error":"ota_not_authorized"}',code=403);return True
                 active+=1;publish(streaming=True,message='Колонка скачивает проверенный образ Root. Не выключайте питание.')
             try:return super().serve_ota(*args,**kwargs)
             finally:
                 with lock:active-=1;publish(streaming=active>0,message='Передача завершена или прервана клиентом. Дождитесь загрузки и проверьте Root ADB.')
     module.EquasarHandler=Guarded
     # The kit is dedicated to one session, containing only the pinned model image.
-    model=CATALOG['models'][session['platform']];fw=kit/'firmware'/session['platform']/(model['version']+'.zip')
-    require(fw.stat().st_size==model['bytes'] and sha(fw)==model['sha256'],'Образ Root изменился после проверки.')
+    if session.get('mode')!='adb-only':
+        model=CATALOG['models'][session['platform']];fw=kit/'firmware'/session['platform']/(model['version']+'.zip')
+        require(fw.stat().st_size==model['bytes'] and sha(fw)==model['sha256'],'Образ Root изменился после проверки.')
     rule='StationWizardRoot-'+session['session_id']
     def firewall(delete=False):
         if os.name!='nt':return
