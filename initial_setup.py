@@ -14,7 +14,7 @@ class InitialSetup:
             if plan.get('phase') in ['preparing','installing']:plan.update(phase='interrupted',message='Предыдущий процесс завершился. Проверьте подготовку или продолжите ранее разрешённую установку; новая запись автоматически не запускается.')
     def target(self,host):
         p=self.app.coordinator.profiles.get(host,{});d=self.app.coordinator.devices.get(host,{})
-        model=p.get('model_id') or d.get('model_id');platform=MODELS.get(model,'')
+        model=p.get('model_id') or d.get('model_id');platform=MODELS.get(model,'') or (d.get('platform') if not model and d.get('platform') in CATALOG['models'] else '')
         return p,d,platform,p.get('device_id') or d.get('device_id','')
     def pc_address(self,host):
         try:
@@ -30,7 +30,7 @@ class InitialSetup:
             done=d.get('root') is True and d.get('ssh_connected') is True
             if s.get('listening') and s.get('factory') and s.get('factory')!=s.get('version'):done=False
             identity=bool(re.fullmatch(r'[A-Za-z0-9_-]{4,80}',device_id or ''))
-            prepare_reason=('Сначала сохраните модель, IP и идентификатор станции в шаге 1.' if not identity or not (p.get('model_id') or d.get('model_id')) else 'Первичная установка Root для этой модели пока не поддержана.' if not supported else '')
+            prepare_reason=('Сначала сохраните модель, IP и идентификатор станции в шаге 1.' if not identity else 'Первичная установка Root для этой модели пока не поддержана.' if not supported else '')
             if s.get('approved_factory') or s.get('streaming'):prepare_reason='Установка уже разрешена. Используйте продолжение установки в шаге 3.'
             reason=''
             if not supported or not identity:reason=prepare_reason

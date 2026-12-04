@@ -19,6 +19,16 @@ class InitialSetupTests(unittest.TestCase):
         self.app=SimpleNamespace(private=private,rooting=self.root,router_dns=self.router,networks=[{'address':PC,'cidr':'192.168.1.0/24','physical':True}],settings={'adb':str(adb),'router':{'address':'192.168.1.1'}},coordinator=SimpleNamespace(profiles={HOST:{'host':HOST,'model_id':'YNDX-00021','device_id':ID}},devices={}),install_tools=Mock(),event=Mock(),refresh=Mock())
         self.flow=InitialSetup(self.app)
     def enabled(self):self.live.update(phase='running',listening=True,factory='factory',factory_supported=True)
+    def test_nonroot_platform_only_detection_can_prepare_without_guessing_clock_variant(self):
+        self.app.coordinator.profiles[HOST]['model_id']=''
+        self.app.coordinator.devices[HOST]={'platform':'yandexmini_2','root':None,'ssh_connected':False}
+        state=self.flow.public()[HOST]
+        self.assertTrue(state['supported']);self.assertTrue(state['can_prepare']);self.assertEqual(state['target'],TARGET)
+        self.assertEqual(self.app.coordinator.profiles[HOST]['model_id'],'')
+    def test_unknown_explicit_model_does_not_fall_back_to_stable_platform(self):
+        self.app.coordinator.profiles[HOST]['model_id']='UNKNOWN'
+        self.app.coordinator.devices[HOST]={'platform':'yandexmini_2'}
+        self.assertFalse(self.flow.public()[HOST]['can_prepare'])
     def test_factory_install_does_not_require_root_or_ssh_first(self):
         self.enabled();s=self.flow.public()[HOST];self.assertTrue(s['can_install']);self.assertEqual(s['target'],TARGET);self.assertFalse(s['done'])
     def test_stopped_server_with_old_factory_gives_actionable_reason(self):

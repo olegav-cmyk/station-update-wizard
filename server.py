@@ -72,7 +72,9 @@ class Application:
             for h,v in list(self.coordinator.devices.items()):devices.setdefault(h,{}).update(v)
             for h,d in devices.items():
                 d.setdefault('thumbnail',thumbnail(d));d.setdefault('suggested_profile',self.configuration.suggest(h,d.get('name','')))
-            return copy.deepcopy({'version':'0.8.0','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'initial_setup':self.initial_setup.public(),'experimental':self.experimental.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'wifi_account':self.wifi.account.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
+            snapshot=copy.deepcopy({'version':'0.8.1','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'initial_setup':self.initial_setup.public(),'experimental':self.experimental.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'wifi_account':self.wifi.account.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
+            from lifecycle import shutdown_status
+            snapshot['close']=shutdown_status(snapshot);return snapshot
     def start(self,body):
         if body.get('action')=='renew-wifi-login':
             with self.mutex:
@@ -290,7 +292,7 @@ def handler(app):
             if self.path!='/api/action' or not self.authorised():return self.reply(403,{'error':'Нет доступа.'})
             try:
                 size=int(self.headers.get('Content-Length','0'));require(0<size<=262144,'Слишком большой запрос.');body=json.loads(self.rfile.read(size));require(isinstance(body,dict),'Неверный запрос.')
-                if body.get('action')=='restart-server':
+                if body.get('action') in ['restart-server','shutdown-server']:
                     from lifecycle import idle
                     with app.mutex:idle(app.state());app.stopping=True
                     self.reply(202,{'accepted':True});threading.Thread(target=self.server.shutdown,daemon=True).start()
@@ -301,7 +303,7 @@ def handler(app):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=18976);parser.add_argument('--private',type=Path,default=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'StationUpdateWizard');parser.add_argument('--no-browser',action='store_true');parser.add_argument('--config',type=Path);args=parser.parse_args()
     app=Application(args.private,args.config);server=http.server.ThreadingHTTPServer(('127.0.0.1',args.port),handler(app));url=f'http://127.0.0.1:{server.server_port}/?token={app.token}'
-    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.8.0'})
+    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.8.1'})
     print('Мастер обновления Яндекс Станций\n'+url+'\nВо время прошивки не выключайте компьютер и колонки. Закрытие вкладки не останавливает сервер.',flush=True)
     if not any(j['phase'] in ['installing','waiting','recovering','interrupted','verify_failed'] for j in app.coordinator.jobs.values()):app.start({'action':'discover'})
     if not args.no_browser:
@@ -314,5 +316,9 @@ def main():
         if app.providers.browser:
             try:app.providers.browser.submit(app.providers.browser.close()).result(15)
             except Exception:pass
+        instance=app.private/'instance.json'
+        try:
+            if json.loads(instance.read_text(encoding='utf-8')).get('pid')==os.getpid():instance.unlink()
+        except (OSError,ValueError):pass
         server.server_close()
 if __name__=='__main__':main()

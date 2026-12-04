@@ -6,11 +6,21 @@ class RestartError(ValueError):pass
 
 def idle(state):
     if not isinstance(state,dict) or state.get('busy') is not False or state.get('operation'):raise RestartError('Сервер занят или его состояние неизвестно. Перезапуск отложен.')
+    completed={}
+    for job in state.get('jobs',[]):
+        key=job.get('device_id') or job.get('host') or job.get('id','');created=job.get('created',0)
+        if job.get('phase')=='complete':completed[key]=max(completed.get(key,-1),created)
+    if any(j.get('phase') in ['installing','waiting','recovering','interrupted','verify_failed'] and j.get('created',0)>=completed.get(j.get('device_id') or j.get('host') or j.get('id',''),-1) for j in state.get('jobs',[])):raise RestartError('Есть незавершённое обновление. Сначала завершите восстановление текущего задания.')
     if any(s.get('status') in ['applying','configured','restore_required'] for s in state.get('router_dns',{}).values()):raise RestartError('Сначала верните DNS колонки с ПК на роутер в карточке Root.')
     if any(s.get('phase') not in ['prepared','stopped'] for s in state.get('root_sessions',{}).values()):raise RestartError('Работает Root-стенд. Сначала завершите или остановите его.')
     if any(s.get('status') in ['waiting_login','exchanging','authorized'] for s in state.get('provider_sessions',{}).values()):raise RestartError('Не завершён вход в аккаунт. Перезапуск отложен.')
     if state.get('wifi_account',{}).get('status') in ['starting','waiting_login']:raise RestartError('Не завершён вход в Яндекс для настройки Wi-Fi.')
     if any(s.get('status') in ['sending','waiting','verifying_account'] for s in state.get('wifi_sessions',{}).values()):raise RestartError('Выполняется настройка Wi-Fi. Перезапуск отложен.')
+
+def shutdown_status(state):
+    try:idle(state)
+    except RestartError as error:return {'allowed':False,'reason':str(error).replace('Перезапуск отложен.','Закрытие отложено.')}
+    return {'allowed':True,'reason':''}
 
 def endpoint(instance):
     url=urllib.parse.urlsplit(instance.get('url',''));tokens=urllib.parse.parse_qs(url.query).get('token',[])

@@ -14,7 +14,7 @@ class Node {
  get text(){return this.textContent+this.children.map(n=>n.text??n).join(' ')}
 }
 const nodes=new Map();const document={createTextNode:text=>text,createElement:tag=>new Node(tag),getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Node('div'));return nodes.get(id)}};
-const context=vm.createContext({window:{WIZARD_TOKEN:'fixture'},document,console,Date,Map,Number,JSON,Error,fetch:async()=>{throw Error('offline')}});
+const context=vm.createContext({window:{WIZARD_TOKEN:'fixture'},document,console,Date,Map,Number,JSON,Error,clearInterval:()=>{},fetch:async()=>{throw Error('offline')}});
 const source=fs.readFileSync(__dirname+'/web/assets/app.js','utf8').split("document.querySelectorAll('[data-close]')")[0];
 vm.runInContext(source,context);
 const run=code=>vm.runInContext(code,context),box=document.getElementById('station-activity');
@@ -126,4 +126,27 @@ assert.match(document.getElementById('root-step-title').text,/\.369/);
 
 const actualHTML=fs.readFileSync(__dirname+'/web/index.html','utf8');
 for(const id of ['pc-pairing','root-nav-link','phone-next-step','update-step-lead','profile-model','experimental-root'])assert.match(actualHTML,new RegExp('id="'+id+'"'));
+// Discovery supplies labels and models without copying an owner's profiles.
+run("state={experimental:{models:[{key:'plum',name:'Лайт 2',ids:['YNDX-00026']}]}};")
+const saved=run("profileForStation({host:'192.168.1.40',name:'Network name',model_id:'YNDX-00020',profile:{name:'My station',key:'private-key-path',device_id:'SAVED-ID',model_id:''}})");
+assert.equal(saved.name,'My station');assert.equal(saved.key,'private-key-path');assert.equal(saved.device_id,'SAVED-ID');assert.equal(saved.model_id,'YNDX-00020');
+const discovered=run("profileForStation({host:'192.168.1.41',name:'Network station',device_id:'NEW-ID',model_id:'YNDX-00051',suggested_profile:{username:'root',port:2222}})");
+assert.equal(discovered.name,'Network station');assert.equal(discovered.device_id,'NEW-ID');assert.equal(discovered.model_id,'YNDX-00051');assert.equal(discovered.username,'root');
+assert.equal(run("profileForStation({host:'192.168.1.42'}).name"),'192.168.1.42');
+assert.equal(run("profileForStation({host:'192.168.1.42',platform:'yandexmini_2'}).model_id"),undefined);
+run("renderDetectedModel({platform:'yandexmini_2'},{})");assert.match(document.getElementById('detected-model').textContent,/вариант часов пока не сообщён/);
+assert.equal(run("profileForStation({platform:'yandexmidi'}).model_id"),'YNDX-00051');
+const experimental=run("profileForStation({model_id:'YNDX-00026',profile:{experimental_adapter:'cucumber',experimental_consent:true}})");
+assert.equal(experimental.experimental_adapter,'plum');assert.equal(experimental.experimental_consent,false);assert.equal(experimental.model_id,'');
+assert.match(actualHTML,/<details[^>]*id="manual-model-details"/);
+assert.equal(actualHTML.indexOf('id="close-wizard"')<actualHTML.indexOf('id="station-dialog"'),true);
+// Idle shutdown stops polling and displays a deliberate completion, not connection loss.
+run("serverMismatch=false;state={close:{allowed:false,reason:'Firmware installation running'}};renderCloseControl()");
+assert.equal(document.getElementById('close-wizard').disabled,true);assert.match(document.getElementById('close-wizard-reason').textContent,/Firmware/);
+let closeCalls=0;context.fetch=async(url,options)=>{closeCalls++;assert.equal(JSON.parse(options.body).action,'shutdown-server');return {ok:true,json:async()=>({accepted:true})}};
+await run('closeWizard()');assert.equal(closeCalls,0);
+run("state.close={allowed:true,reason:''};renderCloseControl()");assert.equal(document.getElementById('close-wizard').disabled,false);
+await run('closeWizard()');assert.equal(closeCalls,1);assert.equal(run('wizardStopped'),true);assert.equal(document.getElementById('close-wizard').disabled,true);
+assert.match(document.getElementById('status').textContent,/Мастер остановлен/);assert.doesNotMatch(document.getElementById('status').textContent,/Нет связи/);
+await run('poll()');await run("action('discover')");assert.equal(closeCalls,1);
 console.log(uiChecks+' UI assertions passed')})().catch(error=>{console.error(error);process.exitCode=1});

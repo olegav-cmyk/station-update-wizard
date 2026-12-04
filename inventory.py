@@ -105,7 +105,7 @@ def check_offer(info,private):
         if info.get('free_bytes') is not None and size:info['space_enough']=info['free_bytes']>=size+SPACE_RESERVE;info['required_bytes']=size+SPACE_RESERVE
 
 def probe(host,hint,profile,adb,private,jobs=None):
-    info={**hint,'host':validate_host(host),'root':None,'ssh_connected':False,'programs':[],'programs_verified':False,'additional_programs':[],'free_bytes':None,'space_enough':None,'required_bytes':None,'cleanup':None,'access':'','checked_at':time.time()};errors=[]
+    info={**hint,'host':validate_host(host),'root':None,'ssh_connected':False,'programs':[],'programs_verified':False,'additional_programs':[],'free_bytes':None,'space_enough':None,'required_bytes':None,'cleanup':None,'access':'','checked_at':time.time(),'observed_model_id':hint.get('model_id','')};errors=[]
     if profile:
         info['name']=profile.get('name') or info.get('name') or host;info['model_id']=profile.get('model_id') or info.get('model_id','')
         try:

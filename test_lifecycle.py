@@ -1,4 +1,4 @@
-import base64,json,os,subprocess,sys,unittest,http.server,threading,urllib.request,urllib.error
+import base64,json,os,subprocess,sys,tempfile,time,socket,unittest,http.server,threading,urllib.request,urllib.error
 from pathlib import Path
 from unittest.mock import Mock,patch
 import lifecycle
@@ -6,11 +6,11 @@ import lifecycle
 class RestartTests(unittest.TestCase):
     def test_authenticated_http_shutdown_and_busy_guard(self):
         from server import handler
-        for busy in [True,False]:
+        for action,busy in [(a,b) for a in ['restart-server','shutdown-server'] for b in [True,False]]:
             app=Mock();app.token='fixture-token';app.mutex=threading.RLock();app.state.return_value={'busy':busy}
             server=http.server.ThreadingHTTPServer(('127.0.0.1',0),handler(app));thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
             try:
-                request=urllib.request.Request('http://127.0.0.1:'+str(server.server_port)+'/api/action',b'{"action":"restart-server"}',{'X-Wizard-Token':app.token,'Content-Type':'application/json'})
+                request=urllib.request.Request('http://127.0.0.1:'+str(server.server_port)+'/api/action',json.dumps({'action':action}).encode(),{'X-Wizard-Token':app.token,'Content-Type':'application/json'})
                 if busy:
                     with self.assertRaises(urllib.error.HTTPError) as error:urllib.request.urlopen(request,timeout=3)
                     self.assertEqual(error.exception.code,400);self.assertTrue(thread.is_alive())
@@ -23,6 +23,52 @@ class RestartTests(unittest.TestCase):
         lifecycle.idle({'busy':False,'operation':'','root_sessions':{'station':{'phase':'prepared'}}})
         for state in [{},{'busy':True},{'busy':False,'operation':'install'},{'busy':False,'root_sessions':{'station':{'phase':'running'}}},{'busy':False,'provider_sessions':{'station':{'status':'waiting_login'}}},{'busy':False,'wifi_sessions':{'station':{'status':'sending'}}},{'busy':False,'wifi_account':{'status':'waiting_login'}},{'busy':False,'wifi_sessions':{'station':{'status':'verifying_account'}}}]:
             with self.subTest(state=state),self.assertRaises(lifecycle.RestartError):lifecycle.idle(state)
+    def test_shutdown_status_explains_active_work_and_network_override(self):
+        self.assertEqual(lifecycle.shutdown_status({'busy':False}),{'allowed':True,'reason':''})
+        for state in [
+            {'busy':True},
+            {'busy':False,'router_dns':{'station':{'status':'configured'}}},
+            {'busy':False,'root_sessions':{'station':{'phase':'running'}}},
+            {'busy':False,'wifi_sessions':{'station':{'status':'sending'}}}]:
+            result=lifecycle.shutdown_status(state)
+            self.assertFalse(result['allowed']);self.assertTrue(result['reason']);self.assertNotIn('Перезапуск отложен',result['reason'])
+    def test_unfinished_update_requires_recovery_but_completed_successor_unblocks_exit(self):
+        failed={'host':'192.168.1.20','device_id':'FIXTURE','phase':'interrupted','created':100}
+        for phase in ['installing','waiting','recovering','interrupted','verify_failed']:
+            self.assertFalse(lifecycle.shutdown_status({'busy':False,'jobs':[{**failed,'phase':phase}]})['allowed'])
+        completed={**failed,'phase':'complete','created':200}
+        self.assertTrue(lifecycle.shutdown_status({'busy':False,'jobs':[failed,completed]})['allowed'])
+        self.assertFalse(lifecycle.shutdown_status({'busy':False,'jobs':[failed,{**completed,'device_id':'OTHER'}]})['allowed'])
+        self.assertFalse(lifecycle.shutdown_status({'busy':False,'jobs':[failed,{**completed,'created':50}]})['allowed'])
+    def test_shutdown_exits_process_releases_port_and_removes_own_instance(self):
+        script="""import sys,threading
+from pathlib import Path
+from types import SimpleNamespace
+import server
+class Fixture:
+    def __init__(self,private,config):
+        self.private=private;self.private.mkdir(parents=True,exist_ok=True)
+        self.token='fixture';self.mutex=threading.RLock();self.coordinator=SimpleNamespace(jobs={});self.providers=SimpleNamespace(sessions={},browser=None)
+    def state(self):return {'busy':False,'operation':''}
+    def start(self,body):pass
+server.Application=Fixture
+server.main()
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            private=Path(directory);instance=private/'instance.json'
+            process=subprocess.Popen([sys.executable,'-X','utf8','-c',script,'--port','0','--private',directory,'--no-browser'],cwd=Path(__file__).parent,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            try:
+                deadline=time.monotonic()+10
+                while not instance.exists() and process.poll() is None and time.monotonic()<deadline:time.sleep(.05)
+                self.assertTrue(instance.exists(),'Fixture server did not start')
+                data=json.loads(instance.read_text());url,token=lifecycle.endpoint(data)
+                request=urllib.request.Request('http://'+url.netloc+'/api/action',b'{"action":"shutdown-server"}',{'X-Wizard-Token':token,'Content-Type':'application/json'})
+                with urllib.request.urlopen(request,timeout=3) as response:self.assertEqual(response.status,202)
+                stdout,stderr=process.communicate(timeout=10)
+                self.assertEqual(process.returncode,0,stderr.decode(errors='replace'));self.assertFalse(instance.exists())
+                with self.assertRaises(OSError):socket.create_connection(('127.0.0.1',url.port),timeout=.2)
+            finally:
+                if process.poll() is None:process.terminate();process.communicate(timeout=5)
     def test_unknown_remote_endpoint_rejected(self):
         for url in ['https://127.0.0.1:18976/?token=fixture','http://192.168.1.20:18976/?token=fixture','http://user@127.0.0.1:18976/?token=fixture','http://127.0.0.1:18976/?token=a&token=b']:
             with self.assertRaises(lifecycle.RestartError):lifecycle.endpoint({'url':url})

@@ -1,5 +1,5 @@
 {
-  "version": "0.8.0",
+  "version": "0.8.1",
   "date": "2026-12-04",
   "platforms": [
     "yandexmini_2",
@@ -7,8 +7,8 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 288,
-  "ui_status_regression_checks": 140,
+  "tests_passed": 293,
+  "ui_status_regression_checks": 168,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -105,5 +105,7 @@
   ],
   "armv7_bridge_compiled": true,
   "armv7_bridge_hardware_tested": false,
-  "redacted_tester_report": true
+  "redacted_tester_report": true,
+  "automatic_model_selection": true,
+  "main_page_shutdown": true
 }
