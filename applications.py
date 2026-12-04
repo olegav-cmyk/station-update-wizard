@@ -266,6 +266,7 @@ class ProviderManager:
         while time.monotonic()<deadline:
             if self.sessions[host].get('cancel'):raise WizardError('Вход Яндекса отменён.')
             try:self.expert_check(host);return
+            except ExpertWindowClosed:raise
             except (expert.WizardError,WizardError):time.sleep(3)
         raise WizardError('Истекло время входа Яндекса; можно открыть вход заново.')
     def expert_check(self,host):
@@ -310,17 +311,41 @@ class ProviderManager:
         with Device(p) as d:result['retired_copies']=retire_bridge_backups(self.app,host,d,folder,result['binary_sha256'])
         save(self.app.private/'expert'/('result-'+host+'.json'),result);self.sessions[host].update(status='complete',message='Алиса-Эксперт установлена и проверена после перезагрузки')
 
+class ExpertWindowClosed(WizardError):pass
+
 class ExpertBrowser:
     def __init__(self,private):self.private=Path(private);self.private.mkdir(parents=True,exist_ok=True);self.loop=asyncio.new_event_loop();self.context=None;self.page=None;self.runtime=None;threading.Thread(target=self.loop.run_forever,daemon=True).start()
     def submit(self,coro):return asyncio.run_coroutine_threadsafe(coro,self.loop)
+    def context_closed(self,context):
+        if self.context is context:self.context=None;self.page=None
     async def open(self):
-        if self.context:await self.page.bring_to_front();return
+        if self.context:
+            try:
+                if self.page is None or self.page.is_closed():
+                    self.page=await self.context.new_page()
+                    await self.page.goto('https://alice.yandex.ru/?model=alice-agents-expert',wait_until='domcontentloaded',timeout=45000)
+                await self.page.bring_to_front();return
+            except Exception as error:
+                if type(error).__name__!='TargetClosedError':raise
+        # A closed window leaves the persistent profile intact, but its old runtime must stop.
+        await self.close()
         from playwright.async_api import async_playwright
         self.runtime=await async_playwright().start();channel='chrome'
         if os.name=='nt' and not (Path(os.environ.get('PROGRAMFILES','C:/Program Files'))/'Google/Chrome/Application/chrome.exe').exists():channel='msedge'
         self.context=await self.runtime.chromium.launch_persistent_context(str(self.private/'profile'),channel=channel,headless=False,no_viewport=True)
-        self.page=self.context.pages[0] if self.context.pages else await self.context.new_page();await self.page.goto('https://alice.yandex.ru/?model=alice-agents-expert',wait_until='domcontentloaded',timeout=45000)
+        context=self.context;context.on('close',lambda *_:self.context_closed(context))
+        self.page=context.pages[0] if context.pages else await context.new_page()
+        try:await self.page.goto('https://alice.yandex.ru/?model=alice-agents-expert',wait_until='domcontentloaded',timeout=45000)
+        except Exception as error:
+            if type(error).__name__!='TargetClosedError':raise
+            await self.close();raise ExpertWindowClosed('Окно входа Яндекса закрыто. Повторите «Установить Алису-Эксперт», чтобы открыть его заново.') from error
     async def capture(self):
+        if self.context is None:raise ExpertWindowClosed('Окно входа Яндекса закрыто. Повторите «Установить Алису-Эксперт», чтобы открыть его заново.')
+        try:return await self.capture_current()
+        except Exception as error:
+            if type(error).__name__!='TargetClosedError':raise
+            await self.close();raise ExpertWindowClosed('Окно входа Яндекса закрыто. Повторите «Установить Алису-Эксперт», чтобы открыть его заново.') from error
+    async def capture_current(self):
         require(self.context is not None,'Сначала откройте вход Яндекса.')
         response=await self.context.request.get('https://alice.yandex.ru/?model=alice-agents-expert',timeout=30000);require(response.status==200,'Яндекс временно недоступен.')
         html=await response.text();cookies=await self.context.cookies('https://alice.yandex.ru');login,auth=expert.make_auth(html,cookies);key=None
@@ -332,5 +357,11 @@ class ExpertBrowser:
         require(key is not None,'Структура входа Яндекса изменилась; требуется проверка совместимости.')
         return login,auth,expert.make_session(json.loads((EXPERT/'session.template.json').read_text(encoding='utf-8')),html,key)
     async def close(self):
-        if self.context:await self.context.close();self.context=None
-        if self.runtime:await self.runtime.stop();self.runtime=None
+        context,runtime=self.context,self.runtime;self.context=None;self.page=None;self.runtime=None
+        try:
+            if context:
+                try:await context.close()
+                except Exception as error:
+                    if type(error).__name__!='TargetClosedError':raise
+        finally:
+            if runtime:await runtime.stop()

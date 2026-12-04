@@ -1,5 +1,5 @@
 {
-  "version": "0.8.1",
+  "version": "0.8.2",
   "date": "2026-12-04",
   "platforms": [
     "yandexmini_2",
@@ -7,7 +7,7 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 293,
+  "tests_passed": 302,
   "ui_status_regression_checks": 168,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
@@ -93,9 +93,11 @@
   "root_factory3_owner_hardware_flash_tested": true,
   "wifi_audio_gain_preroll_controls": true,
   "initial_setup_hardware_verified_models": [
-    "YNDX-00021"
+    "YNDX-00021",
+    "YNDX-00020",
+    "YNDX-00051"
   ],
-  "fresh_install_voice_owner_verified": false,
+  "fresh_install_voice_owner_verified": true,
   "experimental_models_revision": 1,
   "experimental_models_hardware_tested": [],
   "experimental_ota_enabled": false,
@@ -107,5 +109,9 @@
   "armv7_bridge_hardware_tested": false,
   "redacted_tester_report": true,
   "automatic_model_selection": true,
-  "main_page_shutdown": true
+  "main_page_shutdown": true,
+  "fresh_install_voice_owner_verified_models": [
+    "YNDX-00020"
+  ],
+  "expert_closed_window_recovery": true
 }

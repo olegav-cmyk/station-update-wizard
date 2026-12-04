@@ -58,6 +58,7 @@
   "test_bridge_retirement.py",
   "test_cleanup.py",
   "test_core.py",
+  "test_expert_browser.py",
   "test_initial_setup.py",
   "test_launcher.py",
   "test_lifecycle.py",
