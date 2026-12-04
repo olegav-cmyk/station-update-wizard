@@ -239,6 +239,14 @@ class ADB:
         self.call('-s',self.serial,'push',str(local),remote,timeout=120)
         require(self.shell('sha256sum '+shlex.quote(remote)).decode().split()[0]==sha(local),'ADB передал файл с неверным хешем.')
 
+def mdns_record(host,service_name,properties):
+    def decoded(value):return value.decode(errors='replace') if isinstance(value,bytes) else str(value)
+    props={re.sub(r'[_-]','',decoded(k).lower()):decoded(v) for k,v in properties.items() if v is not None}
+    model=props.get('modelid') or props.get('model','');match=re.fullmatch(r'YNDX[-_ ]?(\d{4,6})',model,re.I)
+    identity=props.get('deviceid','');identity=identity if re.fullmatch(r'[A-Za-z0-9_-]{4,80}',identity) else ''
+    return {'host':validate_host(host),'name':props.get('name') or props.get('friendlyname') or service_name.removesuffix('._yandexio._tcp.local.'),'device_id':identity,'platform':props.get('platform','').lower(),'firmware':props.get('version') or props.get('softwareversion') or props.get('firmwareversion') or '', 'model_id':'YNDX-'+match[1] if match else '', 'source':'mDNS'}
+
+
 def discover_mdns(seconds=5):
     from zeroconf import Zeroconf,ServiceBrowser,ServiceListener
     found={};lock=threading.Lock()
@@ -246,11 +254,10 @@ def discover_mdns(seconds=5):
         def add_service(self,z,t,n):
             info=z.get_service_info(t,n,timeout=1500)
             if not info:return
-            props={k.decode(errors='replace'):v.decode(errors='replace') for k,v in info.properties.items() if isinstance(k,bytes) and isinstance(v,bytes)}
             for ip in info.parsed_addresses():
                 try:validate_host(ip)
                 except WizardError:continue
-                with lock:found[ip]={'host':ip,'name':props.get('name') or n.removesuffix('._yandexio._tcp.local.'),'device_id':props.get('deviceId',''),'platform':props.get('platform',''),'firmware':props.get('version') or props.get('softwareVersion') or '', 'model_id':props.get('model') or props.get('modelId') or '', 'source':'mDNS'}
+                with lock:found[ip]=mdns_record(ip,n,info.properties)
         def update_service(self,*args):self.add_service(*args)
         def remove_service(self,*args):pass
     z=Zeroconf();browser=ServiceBrowser(z,'_yandexio._tcp.local.',Listener())
@@ -261,7 +268,7 @@ def scan_subnet(cidr):
     net=ipaddress.ip_network(cidr,strict=False);require(net.version==4 and net.num_addresses<=256,'Для адресного поиска укажите подсеть /24 или меньше.')
     for ip in net.hosts():validate_host(str(ip))
     def probe(ip):
-        for port in (2222,5555):
+        for port in (1961,2222,5555):
             try:
                 with socket.create_connection((str(ip),port),timeout=.3):return {'host':str(ip),'name':'Кандидат: нужна идентификация','source':f'TCP {port}'}
             except OSError:pass

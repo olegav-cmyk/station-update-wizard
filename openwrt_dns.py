@@ -15,6 +15,25 @@ def section(value):
 
 def words(value):return value if isinstance(value,list) else str(value or '').split()
 
+def station_mac_from_leases(host,expected,leases):
+    """Resolve a cold station through its router, never through Root SSH or ADB."""
+    validate_host(host);known=mac(expected) if expected else None
+    require(not expected or known,'Некорректный сохранённый MAC колонки.')
+    found=set()
+    for line in leases:
+        fields=line.split()
+        if len(fields)>=3 and fields[2]==host:
+            value=mac(fields[1]);require(value,'DHCP роутера вернул некорректный MAC выбранного IP.')
+            require(not int(value[:2],16)&1 and value!='00:00:00:00:00:00','DHCP не подтвердил индивидуальный MAC станции.')
+            found.add(value)
+    require(len(found)<=1,'Для IP колонки найдены разные MAC в DHCP. Проверьте адрес; настройка DNS не выполнялась.')
+    if known:
+        require(not found or found=={known},'Этот IP сейчас выдан другому MAC. Сначала проверьте адрес выбранной колонки.')
+        return known
+    require(bool(found),'Роутер пока не сообщает MAC этого IP. Подключите колонку к Wi-Fi через приложение, уточните IP и повторите подготовку. Включать ADB заранее не требуется; также доступен ручной DNS.')
+    return next(iter(found))
+
+
 def plan(values,host,station_mac,pc,lan):
     validate_host(host);validate_host(pc);station_mac=mac(station_mac)
     require(station_mac and not int(station_mac[:2],16)&1 and station_mac!='00:00:00:00:00:00','Нужен проверенный MAC выбранной колонки.')
@@ -167,14 +186,12 @@ class OpenWrtDNS:
     def persist(self):save(self.path,self.sessions)
     def inspect(self,host):
         app=self.app;root=app.rooting.sessions.get(host);require(root,'Сначала подготовьте Root-стенд выбранной колонки.')
-        profile=app.coordinator.profiles.get(host,{});station_mac=mac(profile.get('wifi_mac') or app.coordinator.devices.get(host,{}).get('wifi_mac'))
-        require(station_mac,'Сначала сохраните MAC колонки до сброса.');interface=app.settings['router'].get('lan_interface','lan');require(re.fullmatch('[A-Za-z0-9_]+',interface),'Неверный LAN-интерфейс.')
+        profile=app.coordinator.profiles.get(host,{});expected_mac=profile.get('wifi_mac') or app.coordinator.devices.get(host,{}).get('wifi_mac') or (self.sessions.get(host,{}).get('mac') if self.sessions.get(host,{}).get('status') in ['ready','applying','configured','restore_required'] else None)
+        interface=app.settings['router'].get('lan_interface','lan');require(re.fullmatch('[A-Za-z0-9_]+',interface),'Неверный LAN-интерфейс.')
         with Router(app.settings['router']) as router:
             values=router.config('dhcp');lan=json.loads(router.run('ubus call network.interface.'+interface+' status'))
             leases=router.run('cat /tmp/dhcp.leases').decode(errors='replace').splitlines()
-            for line in leases:
-                fields=line.split()
-                if len(fields)>=3 and fields[2]==host:require(mac(fields[1])==station_mac,'Этот IP сейчас выдан другому MAC. Сначала проверьте адрес выбранной колонки.')
+            station_mac=station_mac_from_leases(host,expected_mac,leases)
             lan_dhcp=[s for s in values.values() if s.get('.type')=='dhcp' and s.get('interface')==interface];require(len(lan_dhcp)==1 and str(lan_dhcp[0].get('ignore','0'))!='1','На этом LAN не подтверждён DHCP-сервер OpenWrt.')
             changes=plan(values,host,station_mac,root['lan_ip'],lan)
             warnings=[]

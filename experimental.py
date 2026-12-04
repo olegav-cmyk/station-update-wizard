@@ -27,7 +27,12 @@ class ExperimentalModels:
   return a
  def probe(self,host):
   p=self.target(host);self.set(host,message='Чтение UID, модели, версии, разметки и маркеров. Ничего не записывается на станцию.')
-  a=self.adb(host);raw=collect(a.shell)
+  try:a=self.adb(host);raw=collect(a.shell)
+  except WizardError as error:
+   model=MODELS[p['experimental_adapter']]
+   hint='Сначала в шаге 1 нажмите «Подготовить ADB без прошивки», настройте DNS и подключите колонку через приложение.' if model['route'] in ['dns','dns-usb','ca'] else 'Сначала выполните отдельный начальный ADB-маршрут этой модели по инструкции в карточке.'
+   message='ADB пока не подтверждён. '+hint+' Предварительно открывать порт 5555 для подготовки сервера не нужно.'
+   self.set(host,phase='waiting_adb',message=message);raise WizardError(message) from error
   try:facts=summarize(raw,p['experimental_adapter'],p['device_id'])
   except WizardError as error:
    self.set(host,phase='probe_rejected',message=str(error),facts={'adapter':p['experimental_adapter'],'firmware':raw.get('firmware','')[:160],'architecture':raw.get('architecture','')[:30],'root':raw.get('uid')=='0','android':bool(raw.get('android')),'ssh_ready':False,'ca_ready':False,'reasons':[str(error)],'compatible_tokens':[t for t in raw.get('compatible','').split('\x00') if re.fullmatch(r'(?:yandex|amlogic),[a-z0-9._-]{1,60}',t)]});raise
@@ -144,4 +149,4 @@ echo EXPERIMENTAL_SSH_WRITTEN
  def report(self,host):
   p=self.target(host);s=self.sessions.get(host,{});f=s.get('facts',{});d=self.app.coordinator.devices.get(host,{})
   # Construct an allowlisted report, never redact arbitrary private logs by regex.
-  return {'schema':1,'wizard':'0.8.3','community':'Испытатели Алисы AI','adapter':p['experimental_adapter'],'source':next(x['source'] for x in catalog() if x['key']==p['experimental_adapter']),'phase':s.get('phase'),'facts':{k:f.get(k) for k in ['adapter','firmware','architecture','root','android','compatible_tokens','markers','ssh_ready','reasons','voice','ca_ready']},'root_filesystem':{k:f.get('mount',{}).get(k) for k in ['type','readonly']},'inventory':{k:d.get(k) for k in ['firmware','root','ssh_connected','ota_blocked','bridge','programs_verified']},'voice_test':'Тестер дописывает результат: штатная Алиса; каждый помощник; 24×18=432, +10=442; перезагрузка.','privacy':'IP, MAC, device_id, аккаунты, ключи, пароли, сырые журналы и разговоры не включены.'}
+  return {'schema':1,'wizard':'0.8.4','community':'Испытатели Алисы AI','adapter':p['experimental_adapter'],'source':next(x['source'] for x in catalog() if x['key']==p['experimental_adapter']),'phase':s.get('phase'),'facts':{k:f.get(k) for k in ['adapter','firmware','architecture','root','android','compatible_tokens','markers','ssh_ready','reasons','voice','ca_ready']},'root_filesystem':{k:f.get('mount',{}).get(k) for k in ['type','readonly']},'inventory':{k:d.get(k) for k in ['firmware','root','ssh_connected','ota_blocked','bridge','programs_verified']},'voice_test':'Тестер дописывает результат: штатная Алиса; каждый помощник; 24×18=432, +10=442; перезагрузка.','privacy':'IP, MAC, device_id, аккаунты, ключи, пароли, сырые журналы и разговоры не включены.'}

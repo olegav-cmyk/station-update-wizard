@@ -140,6 +140,13 @@ const experimental=run("profileForStation({model_id:'YNDX-00026',profile:{experi
 assert.equal(experimental.experimental_adapter,'plum');assert.equal(experimental.experimental_consent,false);assert.equal(experimental.model_id,'');
 assert.match(actualHTML,/<details[^>]*id="manual-model-details"/);
 assert.equal(actualHTML.indexOf('id="close-wizard"')<actualHTML.indexOf('id="station-dialog"'),true);
+// Cold factory preparation is independent of station ADB and SSH availability.
+run("state={busy:false,settings:{router:{}},initial_setup:{[selectedHost]:{supported:true,can_prepare:true,can_install:false,done:false,target:'0.369.fixture'}},root_sessions:{[selectedHost]:{adb_available:false}}};renderInitialSetup({host:selectedHost,root:null,ssh_connected:false,profile:{device_id:'FIXTURE',model_id:'YNDX-00020'}})");
+assert.equal(document.getElementById('setup-prepare-actions').querySelector('button').disabled,false);
+assert.match(document.getElementById('root-step-status').textContent,/Требуется/);
+run("state.initial_setup[selectedHost].can_install=true;state.initial_setup[selectedHost].prepared=true;state.initial_setup[selectedHost].factory='factory';renderInitialSetup({host:selectedHost,root:null,ssh_connected:false})");
+assert.equal(document.getElementById('initial-install-actions').querySelector('button').disabled,false);
+assert.match(actualHTML,/SSH и ADB 5555 на колонке не требуются/);
 // Idle shutdown stops polling and displays a deliberate completion, not connection loss.
 run("serverMismatch=false;state={close:{allowed:false,reason:'Firmware installation running'}};renderCloseControl()");
 assert.equal(document.getElementById('close-wizard').disabled,true);assert.match(document.getElementById('close-wizard-reason').textContent,/Firmware/);

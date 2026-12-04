@@ -69,6 +69,7 @@
   "test_app_updates.py",
   "test_bridge_retirement.py",
   "test_cleanup.py",
+  "test_cold_start.py",
   "test_core.py",
   "test_expert_browser.py",
   "test_initial_setup.py",
