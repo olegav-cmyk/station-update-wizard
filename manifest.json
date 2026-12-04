@@ -26,14 +26,14 @@
   "native_ota_verified_platforms": [
     "yandexmini_2"
   ],
-  "native_ota_verified_from": "0.376.1.28.4868566943.20261118.306",
+  "native_ota_verified_from": "0.369.1.46.4778262943.20261013.299",
   "native_ota_verified_to": "0.377.1.17.4889504775.20261125.307",
   "native_ota_start_and_error_handling_tested_with_mocks": true,
   "configuration_schema": 1,
   "station_cards": true,
-  "root_flow_hardware_tested": false,
-  "chatgpt_first_install_hardware_tested": false,
-  "expert_integration_first_install_hardware_tested": false,
+  "root_flow_hardware_tested": true,
+  "chatgpt_first_install_hardware_tested": true,
+  "expert_integration_first_install_hardware_tested": true,
   "automatic_inventory_verified_on_real_devices": 4,
   "act_support_revision": 1,
   "act_voice_verified_model": "YNDX-00021",
@@ -43,7 +43,7 @@
   "bridge_retirement_hardware_delete_tested": false,
   "wifi_acoustic_pairing": true,
   "wifi_target_identity_verification": true,
-  "wifi_factory_join_hardware_tested": false,
+  "wifi_factory_join_hardware_tested": true,
   "application_updates": [
     "bridge",
     "chatgpt",
@@ -90,6 +90,10 @@
   "root_helper_heartbeat": true,
   "root_observation_restart_preserves_dns": true,
   "root_factory3_documented_upstream": true,
-  "root_factory3_owner_hardware_flash_tested": false,
-  "wifi_audio_gain_preroll_controls": true
+  "root_factory3_owner_hardware_flash_tested": true,
+  "wifi_audio_gain_preroll_controls": true,
+  "initial_setup_hardware_verified_models": [
+    "YNDX-00021"
+  ],
+  "fresh_install_voice_owner_verified": false
 }
