@@ -1,5 +1,5 @@
 {
-  "version": "0.8.2",
+  "version": "0.8.3",
   "date": "2026-12-04",
   "platforms": [
     "yandexmini_2",
@@ -111,7 +111,10 @@
   "automatic_model_selection": true,
   "main_page_shutdown": true,
   "fresh_install_voice_owner_verified_models": [
-    "YNDX-00020"
+    "YNDX-00020",
+    "YNDX-00021",
+    "YNDX-00051"
   ],
-  "expert_closed_window_recovery": true
+  "expert_closed_window_recovery": true,
+  "expert_closed_window_hardware_owner_verified": true
 }
