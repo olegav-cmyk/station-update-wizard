@@ -14,7 +14,7 @@ class Node {
  get text(){return this.textContent+this.children.map(n=>n.text??n).join(' ')}
 }
 const nodes=new Map();const document={createTextNode:text=>text,createElement:tag=>new Node(tag),getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Node('div'));return nodes.get(id)}};
-const context=vm.createContext({window:{WIZARD_TOKEN:'fixture'},document,console,Date,Map,Number,JSON,Error,clearInterval:()=>{},fetch:async()=>{throw Error('offline')}});
+const context=vm.createContext({window:{WIZARD_TOKEN:'fixture',WIZARD_VERSION:JSON.parse(fs.readFileSync(__dirname+'/manifest.json','utf8')).version},document,console,Date,Map,Number,JSON,Error,clearInterval:()=>{},fetch:async()=>{throw Error('offline')}});
 const source=fs.readFileSync(__dirname+'/web/assets/app.js','utf8').split("document.querySelectorAll('[data-close]')")[0];
 vm.runInContext(source,context);
 const run=code=>vm.runInContext(code,context),box=document.getElementById('station-activity');
@@ -106,7 +106,7 @@ run("state.busy=true;renderInitialSetup(device())");assert.equal(document.getEle
 run("state.busy=false;state.station_operations={[selectedHost]:{action:'check-update-access',status:'error',error:'ADB preflight failed'}};renderWorkflowActivity()");assert.match(document.getElementById('step-update-activity').text,/ADB preflight failed/);
 assert.doesNotMatch(fs.readFileSync(__dirname+'/web/index.html','utf8'),/wifi-bind-account/);
 assert.match(fs.readFileSync(__dirname+'/web/assets/app.js','utf8'),/bind_account:true/);
-(async()=>{run("document.getElementById('station-dialog').open=true");await run("action('update-station',{host:selectedHost})");assert.match(box.text,/offline/);context.fetch=async()=>({ok:true,json:async()=>({version:'0.5.0'})});await run('poll()');assert.match(document.getElementById('status').textContent,/run-wizard/);assert.equal(await run("action('install-application',{host:selectedHost,application:'deepseek'})"),false);
+(async()=>{context.originalRender=run('render');context.originalPollState=run('state');let successfulRender=0;context.acceptedRender=()=>{successfulRender++};run('render=acceptedRender');context.fetch=async()=>({ok:true,json:async()=>({version:context.window.WIZARD_VERSION,busy:false})});await run('poll()');assert.equal(run('serverMismatch'),false);assert.equal(successfulRender,1);assert.equal(run('state.version'),JSON.parse(fs.readFileSync(__dirname+'/manifest.json','utf8')).version);run('render=originalRender;state=originalPollState');context.fetch=async()=>{throw Error('offline')};run("document.getElementById('station-dialog').open=true");await run("action('update-station',{host:selectedHost})");assert.match(box.text,/offline/);context.fetch=async()=>({ok:true,json:async()=>({version:'0.5.0'})});await run('poll()');assert.match(document.getElementById('status').textContent,/run-wizard/);assert.equal(await run("action('install-application',{host:selectedHost,application:'deepseek'})"),false);
 // Experimental routes cannot expose a stable model's firmware controls.
 run("selectedHost='192.168.1.30';state={busy:false,devices:[{host:selectedHost,name:'Fixture Midi',root:true,ssh_connected:true,platform:'cucumber',experimental_program_ready:true,programs_verified:true,profile:{experimental_adapter:'cucumber',experimental_consent:true},programs:[]}],jobs:[],experimental:{models:[{key:'cucumber',name:'Миди',route:'dns',source:'https://github.com/Marker284/yandex-station-extended'}],sessions:{}}};renderStation()");
 assert.equal(document.getElementById('experimental-root').hidden,false);

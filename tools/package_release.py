@@ -1,9 +1,13 @@
 """Create a public ZIP from an explicit, reviewed file allowlist."""
-import argparse,hashlib,json,zipfile
+import argparse,hashlib,json,re,zipfile
 from pathlib import Path
 
 def package(root,output):
     root=Path(root).resolve();output=Path(output).resolve()
+    version=json.loads((root/'manifest.json').read_text(encoding='utf-8'))['version']
+    html=(root/'web/index.html').read_text(encoding='utf-8')
+    match=re.search(r'window\.WIZARD_VERSION\s*=\s*("[^"]+")\s*;',html)
+    if not match or json.loads(match[1])!=version:raise ValueError('Frontend version differs from release manifest')
     names=json.loads((root/'PUBLIC_FILES.json').read_text(encoding='utf-8'))
     if not isinstance(names,list) or len(set(names))!=len(names):raise ValueError('Invalid public file list')
     files=[]
