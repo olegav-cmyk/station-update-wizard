@@ -51,7 +51,8 @@ class InitialSetup:
     def set(self,host,**values):
         self.plans.setdefault(host,{}).update(values,updated=time.time());save(self.path,self.plans)
         if values.get('message'):self.app.event('setup',{'host':host,'message':values['message']})
-    def prepare(self,host,lan_ip='',manual_dns=False):
+    def prepare(self,host,lan_ip='',manual_dns=False,stop_ics=False):
+        require(isinstance(stop_ics,bool),'Неверное подтверждение остановки ICS.')
         app=self.app;p,d,platform,device_id=self.target(host);require(host in self.public(),'Сначала сохраните карточку станции.')
         require(not self.public()[host]['prepare_reason'],self.public()[host]['prepare_reason'])
         require(isinstance(manual_dns,bool),'Неверный способ настройки DNS.')
@@ -67,6 +68,7 @@ class InitialSetup:
         live=app.rooting.public().get(host,{})
         if not live.get('listening') or not live.get('helper_current'):
             if app.rooting.sessions[host]['phase']=='running':app.rooting.restart_observation(host)
+            elif stop_ics:app.rooting.start(host,stop_ics=True)
             else:app.rooting.start(host)
         if not manual_dns:
             dns=app.router_dns.sessions.get(host,{})

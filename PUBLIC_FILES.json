@@ -56,6 +56,7 @@
   "removal.py",
   "requirements.txt",
   "retail_ca.py",
+  "root-ics.ps1",
   "root_diagnostics.py",
   "root_health.py",
   "root_server.py",
@@ -89,6 +90,7 @@
   "test_station_features.py",
   "test_ui.js",
   "test_wifi_pairing.py",
+  "test_windows_ics.py",
   "tools/build_armv7.py",
   "tools/package_release.py",
   "vendor/amnezia/LICENSE-AmneziaWG",
@@ -132,5 +134,6 @@
   "web/assets/mini2.png",
   "web/assets/station2.png",
   "web/index.html",
-  "wifi_pairing.py"
+  "wifi_pairing.py",
+  "windows_ics.py"
 ]

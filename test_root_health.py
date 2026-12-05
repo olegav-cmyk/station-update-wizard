@@ -52,7 +52,7 @@ class HealthTests(unittest.TestCase):
     def test_heartbeat_is_not_a_changing_ui_field(self):
         with tempfile.TemporaryDirectory() as tmp:
             m=object.__new__(RootManager);m.sessions={'192.168.1.20':{'directory':tmp,'lan_ip':'192.168.1.10','phase':'running'}}
-            (Path(tmp)/'observed.json').write_text('{"listening":true,"pid":123,"heartbeat":100,"helper_revision":3}')
+            (Path(tmp)/'observed.json').write_text('{"listening":true,"pid":123,"heartbeat":100,"helper_revision":4}')
             with patch('rooting.assess',return_value={'listening':True}),patch('rooting.reachable',return_value=False):result=m.public()['192.168.1.20']
             self.assertNotIn('heartbeat',result);self.assertTrue(result['helper_current']);self.assertFalse(result['adb_available'])
 

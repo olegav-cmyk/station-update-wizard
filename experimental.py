@@ -44,13 +44,15 @@ class ExperimentalModels:
   require(ack is True and confirmation==old.get('probe_id'),'Подтвердите изменение именно проверенной модели и версии.')
   fresh=self.probe(host);require(fresh['probe_id']==confirmation,'Состояние станции изменилось. Проверьте новые сведения и подтвердите заново.')
   return p,fresh
- def prepare_server(self,host,lan_ip,manual_dns=False):
+ def prepare_server(self,host,lan_ip,manual_dns=False,stop_ics=False):
+  require(isinstance(stop_ics,bool),'Неверное подтверждение остановки ICS.')
   from rooting import CATALOG,extract_checked
   from core import validate_host
   p=self.target(host,True);model=MODELS[p['experimental_adapter']];validate_host(lan_ip)
   require(model['route'] in ['dns','dns-usb','ca'],'У этой модели отдельный внешний/Android-маршрут; локальный сервер мастера не запускается.')
   require(not any(s.get('listening') or s.get('streaming') for s in self.app.rooting.public().values()),'Сначала остановите другой локальный сервер настройки.')
   require(not any(s.get('status') in ['applying','configured','restore_required'] for s in self.app.router_dns.sessions.values()),'Сначала верните прежний DNS другой операции.')
+  require(not any(s.get('ics',{}).get('restore_required') for s in self.app.rooting.public().values()),'Сначала восстановите ICS предыдущей операции.')
   folder=self.app.private/'root'/uuid.uuid4().hex;folder.mkdir(parents=True);kit=folder/'kit';archive=folder/'lite-kit.zip'
   self.set(host,message='Подготовка закреплённого сервера ADB. Выдача любых прошивок запрещена.')
   with urllib.request.urlopen(CATALOG['lite_kit_url'],timeout=40) as r:archive.write_bytes(r.read(5*1024*1024))
@@ -60,7 +62,8 @@ class ExperimentalModels:
   s={'session_id':folder.name,'host':host,'station_ip':host,'device_id':p['device_id'],'platform':p['experimental_adapter'],'mode':'adb-only','version':'adb-only','lan_ip':lan_ip,'directory':str(folder),'kit':str(kit),'phase':'prepared','approved_factory':'','message':'Только активация ADB; выдача прошивок запрещена.'}
   save(folder/'session.json',s);self.app.rooting.sessions[host]=s
   if not Path(self.app.settings['adb']).is_file():self.app.install_tools()
-  self.app.rooting.start(host)
+  if stop_ics:self.app.rooting.start(host,stop_ics=True)
+  else:self.app.rooting.start(host)
   if not manual_dns:self.app.router_dns.check(host);self.app.router_dns.apply(host)
   self.set(host,manual_dns=manual_dns,phase='server_ready',message='Сервер ADB готов без выдачи прошивки. '+('Назначьте DNS '+lan_ip+' только этой станции.' if manual_dns else 'DNS выбранной станции настроен.')+' Настройте станцию через приложение по алгоритму модели, затем нажмите проверку ADB.')
  def install_ssh(self,host,confirmation,ack):
@@ -149,4 +152,4 @@ echo EXPERIMENTAL_SSH_WRITTEN
  def report(self,host):
   p=self.target(host);s=self.sessions.get(host,{});f=s.get('facts',{});d=self.app.coordinator.devices.get(host,{})
   # Construct an allowlisted report, never redact arbitrary private logs by regex.
-  return {'schema':1,'wizard':'0.8.5','community':'Испытатели Алисы AI','adapter':p['experimental_adapter'],'source':next(x['source'] for x in catalog() if x['key']==p['experimental_adapter']),'phase':s.get('phase'),'facts':{k:f.get(k) for k in ['adapter','firmware','architecture','root','android','compatible_tokens','markers','ssh_ready','reasons','voice','ca_ready']},'root_filesystem':{k:f.get('mount',{}).get(k) for k in ['type','readonly']},'inventory':{k:d.get(k) for k in ['firmware','root','ssh_connected','ota_blocked','bridge','programs_verified']},'voice_test':'Тестер дописывает результат: штатная Алиса; каждый помощник; 24×18=432, +10=442; перезагрузка.','privacy':'IP, MAC, device_id, аккаунты, ключи, пароли, сырые журналы и разговоры не включены.'}
+  return {'schema':1,'wizard':'0.8.6','community':'Испытатели Алисы AI','adapter':p['experimental_adapter'],'source':next(x['source'] for x in catalog() if x['key']==p['experimental_adapter']),'phase':s.get('phase'),'facts':{k:f.get(k) for k in ['adapter','firmware','architecture','root','android','compatible_tokens','markers','ssh_ready','reasons','voice','ca_ready']},'root_filesystem':{k:f.get('mount',{}).get(k) for k in ['type','readonly']},'inventory':{k:d.get(k) for k in ['firmware','root','ssh_connected','ota_blocked','bridge','programs_verified']},'voice_test':'Тестер дописывает результат: штатная Алиса; каждый помощник; 24×18=432, +10=442; перезагрузка.','privacy':'IP, MAC, device_id, аккаунты, ключи, пароли, сырые журналы и разговоры не включены.'}

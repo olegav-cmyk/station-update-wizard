@@ -8,6 +8,13 @@ from initial_setup import InitialSetup,CATALOG
 HOST='192.168.1.20';PC='192.168.1.10';ID='FIXTURE123';TARGET=CATALOG['models']['yandexmini_2']['version']
 
 class InitialSetupTests(unittest.TestCase):
+    def test_ics_consent_is_forwarded_only_on_explicit_request(self):
+        self.root.start.side_effect=lambda h,**kw:(self.session.update(phase='running'),self.live.update(listening=True))
+        self.flow.prepare(HOST,stop_ics=True);self.root.start.assert_called_once_with(HOST,stop_ics=True)
+        self.root.approve.assert_not_called()
+    def test_invalid_ics_consent_never_starts_or_changes_dns(self):
+        with self.assertRaises(WizardError):self.flow.prepare(HOST,stop_ics='true')
+        self.root.start.assert_not_called();self.router.apply.assert_not_called()
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);private=Path(self.tmp.name)
         adb=private/'adb.exe';adb.write_bytes(b'fixture')

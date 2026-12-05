@@ -1,5 +1,5 @@
 {
-  "version": "0.8.5",
+  "version": "0.8.6",
   "date": "2026-12-05",
   "platforms": [
     "yandexmini_2",
@@ -7,8 +7,8 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 331,
-  "ui_status_regression_checks": 172,
+  "tests_passed": 353,
+  "ui_status_regression_checks": 187,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -120,5 +120,8 @@
   "stock_glagol_discovery": true,
   "router_lease_mac_bootstrap": true,
   "cold_start_without_adb_hardware_tested": false,
-  "root_startup_diagnostics_revision": 1
+  "root_startup_diagnostics_revision": 1,
+  "root_ics_consent_restore": true,
+  "root_ics_service_mock_tests_passed": true,
+  "root_ics_tester_hardware_verified": false
 }

@@ -5,6 +5,7 @@ import paramiko
 from Crypto.PublicKey import RSA
 from core import ADB,Q,WizardError,require,save,sha,validate_host,disable_launch,verify_package
 from root_health import assess,process_alive,reachable,HELPER_REVISION
+from windows_ics import lease_status,launcher_failure
 
 PACKAGE=Path(__file__).resolve().parent;ASSETS=PACKAGE/'vendor/root';CATALOG=json.loads((ASSETS/'manifest.json').read_text(encoding='utf-8'))
 
@@ -44,10 +45,14 @@ class RootManager:
                     if observed.get('listening') is False and s.get('phase')=='running':s['phase']='stopped';item['phase']='stopped'
                     if s.get('approved_factory') and item.get('listening') and not observed.get('streaming'):item['message']='Передача проверенного образа разрешена. Дождитесь загрузки новой системы и затем закрепите SSH.'
                 except ValueError:pass
+            item['ics']=lease_status(s['directory'])
+            failure=launcher_failure(s['directory'])
+            if failure:item['message']=failure
             result[host]=item
         return result
     def prepare(self,host,platform,device_id,lan_ip):
         require(not hasattr(self.app,'router_dns') or not any(s.get('status') in ['applying','configured','restore_required'] for s in self.app.router_dns.sessions.values()),'Сначала верните прежний DNS колонки.')
+        require(not any(s.get('ics',{}).get('restore_required') for s in self.public().values()),'Сначала восстановите ICS предыдущей операции.')
         validate_host(host);validate_host(lan_ip);require(platform in CATALOG['models'],'Root этой модели не реализован.')
         # Preparing files/observation before a physical reset never authorizes flashing.
         detected=self.app.coordinator.devices.get(host,{}).get('platform')
@@ -79,20 +84,24 @@ class RootManager:
         save(fw.parent/'manifest.json',{'platform':platform,'version':model['version'],'filename':fw.name,'size':model['bytes'],'sha256':model['sha256'],'crc32':crc&0xffffffff})
         session={'session_id':folder.name,'host':host,'station_ip':host,'device_id':device_id,'platform':platform,'version':model['version'],'lan_ip':lan_ip,'directory':str(folder),'kit':str(kit),'phase':'prepared','message':'Образ проверен. Перед запуском закрепите IP колонки и направьте её DNS на LAN-адрес этого ПК.','approved_factory':''}
         save(folder/'session.json',session);self.sessions[host]=session
-    def start(self,host):
+    def start(self,host,stop_ics=False):
+        require(isinstance(stop_ics,bool),'Неверное подтверждение остановки ICS.')
         s=self.sessions[host];require(s['phase'] in ['prepared','stopped'],'Сначала подготовьте образ Root.');require(os.name=='nt','Root-стенд этой версии запускается из Windows.')
         require(not self.public().get(host,{}).get('listening'),'Предыдущий стенд ещё останавливается.')
+        require(not any(lease_status(x['directory']).get('restore_required') for x in self.sessions.values()),'Сначала восстановите ICS после предыдущего запуска.')
         folder=Path(s['directory']);fw=Path(s['kit'])/'firmware'/s['platform']/(s['version']+'.zip')
         if s.get('mode')=='adb-only':
             from model_adapters import MODELS as EXPERIMENTAL
             require(s['platform'] in EXPERIMENTAL and not s.get('approved_factory'),'Неверная сессия ADB без прошивки.')
         else:require(sha(fw)==CATALOG['models'][s['platform']]['sha256'],'Образ Root изменился. Повторно подготовьте его.')
         s['approved_factory']='';save(folder/'session.json',s)
-        for old in ['stop.request','observed.json']:(folder/old).unlink(missing_ok=True)
+        for old in ['stop.request','observed.json','launcher-error.json']:(folder/old).unlink(missing_ok=True)
         # Fixed helper and a private JSON path; no credentials are put on the command line.
         ps=PACKAGE/'start-root.ps1';args=['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(ps),'-Python',sys.executable,'-Session',str(Path(s['directory'])/'session.json')]
+        if stop_ics:args.append('-StopICS')
         r=subprocess.run(args,capture_output=True,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW);require(r.returncode==0,'Root-стенд не запущен. Проверьте запрос UAC и свободные порты 53/80/443.')
-        for _ in range(40):
+        for _ in range(120):
+            failure=launcher_failure(folder);require(not failure,failure)
             state=Path(s['directory'])/'observed.json'
             if state.exists():
                 observed=json.loads(state.read_text(encoding='utf-8'))
@@ -102,6 +111,20 @@ class RootManager:
         else:raise WizardError('Не подтверждён запуск Root-стенда. Проверьте UAC и порты 53/80/443.')
         s.update(phase='running',message='Стенд в режиме наблюдения. Выполните модельный сброс и настройте Wi-Fi в «Доме с Алисой». Прошивка пока не разрешена.')
         save(Path(s['directory'])/'session.json',s)
+    def restore_ics(self,host):
+        s=self.sessions[host];lease=lease_status(s['directory'])
+        require(lease.get('restore_required'),'Нет временно остановленной мастером ICS.')
+        live=self.public().get(host,{})
+        require(not live.get('listening') and not live.get('streaming'),'Сначала остановите локальный сервер и верните DNS.')
+        require(process_alive(lease.get('owner_pid')) is False,'Дождитесь завершения повышенного процесса Root: он сам восстанавливает ICS.')
+        require(process_alive(live.get('pid')) is False,'Не подтверждена остановка процесса Root. Восстановление ICS отложено.')
+        args=['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(PACKAGE/'start-root.ps1'),'-Python',sys.executable,'-Session',str(Path(s['directory'])/'session.json'),'-RestoreICS']
+        r=subprocess.run(args,capture_output=True,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW)
+        require(r.returncode==0,'Восстановление ICS не запущено. Подтвердите UAC.')
+        for _ in range(90):
+            if lease_status(s['directory']).get('phase')=='restored':return
+            time.sleep(.5)
+        raise WizardError('Восстановление ICS не подтверждено. Проверьте launcher.PRIVATE.log; можно повторить кнопку восстановления.')
     def approve(self,host,factory,confirmation,ack):
         s=self.sessions[host];require(s.get('mode')!='adb-only','Этот сервер не выдаёт прошивки.');require(s['phase']=='running','Root-стенд не запущен.');observed=json.loads((Path(s['directory'])/'observed.json').read_text(encoding='utf-8'))
         live=self.public().get(host,{});require(live.get('listening') and live.get('helper_current'),'Перезапустите наблюдение: нужен работающий стенд текущей версии.')

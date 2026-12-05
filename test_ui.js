@@ -147,6 +147,21 @@ assert.match(document.getElementById('root-step-status').textContent,/Требу
 run("state.initial_setup[selectedHost].can_install=true;state.initial_setup[selectedHost].prepared=true;state.initial_setup[selectedHost].factory='factory';renderInitialSetup({host:selectedHost,root:null,ssh_connected:false})");
 assert.equal(document.getElementById('initial-install-actions').querySelector('button').disabled,false);
 assert.match(actualHTML,/SSH и ADB 5555 на колонке не требуются/);
+// ICS is offered only for a confirmed owner, with explicit consent and pinned station.
+run("state.busy=false;const icsBox=$('setup-prepare-actions');icsBox.replaceChildren();renderIcsActions(icsBox,{port_conflicts:[{protocol:'UDP',port:53,pid:77,process:'OtherDNS'}]})");
+assert.equal(document.getElementById('setup-prepare-actions').querySelector('button'),null);
+run("icsBox.replaceChildren();renderIcsActions(icsBox,{ics_conflict:true,port_conflicts:[{protocol:'UDP',port:53,pid:2708,process:'svchost',ics:true}]})");
+assert.match(document.getElementById('setup-prepare-actions').text,/SharedAccess/);assert.match(document.getElementById('setup-prepare-actions').text,/2708/);
+run("selectedHost='192.168.1.20';$('root-lan').value='192.168.1.10';$('root-manual-dns').checked=true;const savedIcsAction=action;const icsCalls=[];action=(a,b)=>icsCalls.push({a,b})");
+document.getElementById('setup-prepare-actions').querySelector('button').onclick();
+assert.equal(document.getElementById('ics-confirm-dialog').open,true);assert.equal(document.getElementById('ics-confirm-ack').checked,false);assert.equal(run('icsCalls.length'),0);
+document.getElementById('ics-confirm-form').onsubmit({preventDefault(){}});assert.equal(run('icsCalls.length'),0);
+run("selectedHost='192.168.1.99';$('ics-confirm-ack').checked=true");document.getElementById('ics-confirm-form').onsubmit({preventDefault(){}});
+assert.equal(run('icsCalls.length'),1);assert.equal(run('icsCalls[0].b.host'),'192.168.1.20');assert.equal(run('icsCalls[0].b.stop_ics'),true);assert.equal(run('icsCalls[0].a'),'initial-prepare');
+run("action=savedIcsAction;selectedHost='192.168.1.20';icsBox.replaceChildren();renderIcsActions(icsBox,{ics:{restore_required:true,message:'Restore pending'},listening:true})");
+assert.equal(document.getElementById('setup-prepare-actions').querySelector('button').disabled,true);
+run("icsBox.replaceChildren();renderIcsActions(icsBox,{ics:{restore_required:true,message:'Restore pending'},listening:false})");assert.equal(document.getElementById('setup-prepare-actions').querySelector('button').disabled,false);
+assert.match(actualHTML,/раздача интернета временно отключится/);assert.match(actualHTML,/id="ics-confirm-ack" type="checkbox" required/);
 // Idle shutdown stops polling and displays a deliberate completion, not connection loss.
 run("serverMismatch=false;state={close:{allowed:false,reason:'Firmware installation running'}};renderCloseControl()");
 assert.equal(document.getElementById('close-wizard').disabled,true);assert.match(document.getElementById('close-wizard-reason').textContent,/Firmware/);

@@ -12,6 +12,8 @@ def windows_error(code):
     error=OSError('private diagnostic detail');error.winerror=code;return error
 
 class RootDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        guard=patch("root_diagnostics.port_conflicts",return_value=[]);guard.start();self.addCleanup(guard.stop)
     def test_address_in_use_has_windows_code_and_exact_port(self):
         result=failure_details(windows_error(10048),{'startup_stage':'bind','startup_protocol':'TCP','startup_port':80})
         self.assertIn('WinError 10048',result['message']);self.assertIn('TCP 80',result['message']);self.assertIn('занят',result['message']);self.assertFalse(result['listening'])

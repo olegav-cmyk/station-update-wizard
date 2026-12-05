@@ -6,6 +6,7 @@ class RestartError(ValueError):pass
 
 def idle(state):
     if not isinstance(state,dict) or state.get('busy') is not False or state.get('operation'):raise RestartError('Сервер занят или его состояние неизвестно. Перезапуск отложен.')
+    if any(s.get('ics',{}).get('restore_required') for s in state.get('root_sessions',{}).values()):raise RestartError('Дождитесь восстановления ICS или нажмите «Восстановить ICS» в карточке станции.')
     completed={}
     for job in state.get('jobs',[]):
         key=job.get('device_id') or job.get('host') or job.get('id','');created=job.get('created',0)
