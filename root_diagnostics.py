@@ -1,8 +1,37 @@
 """Safe startup status plus an explicitly flushed, private traceback file."""
-import json,os,time,traceback
+import json,os,time,traceback,socket,ssl,urllib.error,urllib.parse,urllib.request
 from pathlib import Path
-from core import save
+from core import save,require,WizardError
 from windows_ics import port_conflicts
+
+def network_failure(folder,error,stage,url):
+    folder=Path(folder);reason=getattr(error,'reason',error);host=urllib.parse.urlsplit(url).hostname or 'сеть'
+    code=getattr(reason,'winerror',None) or getattr(reason,'errno',None)
+    if isinstance(error,urllib.error.HTTPError):category='HTTP '+str(error.code)
+    elif isinstance(reason,ssl.SSLCertVerificationError):category='не пройдена проверка сертификата TLS'
+    elif isinstance(reason,ssl.SSLError):category='ошибка TLS'
+    elif isinstance(reason,socket.gaierror):category='не удалось определить адрес (DNS)'
+    elif isinstance(reason,TimeoutError):category='тайм-аут соединения'
+    elif isinstance(reason,ConnectionRefusedError):category='соединение отклонено'
+    else:category='сетевая ошибка '+type(reason).__name__
+    message='Не выполнен этап «'+stage+'» ('+host+'): '+category+'.'
+    details={'stage':stage,'source_host':host,'error_type':type(error).__name__,'reason_type':type(reason).__name__,'error_code':code,'message':message}
+    try:
+        save(folder/'network.PRIVATE.json',details)
+        with (folder/'network.PRIVATE.log').open('a',encoding='utf-8',newline='\n') as out:
+            out.write('\n'+time.strftime('%Y-%m-%dT%H:%M:%S%z')+' '+message+'\n')
+            traceback.print_exception(type(error),error,error.__traceback__,file=out);out.flush();os.fsync(out.fileno())
+        message+=' Подробности: '+str(folder/'network.PRIVATE.log')
+    except OSError:message+=' Не удалось записать приватный журнал; проверьте каталог мастера.'
+    return WizardError(message)
+
+def download_asset(url,path,limit,label):
+    path=Path(path)
+    try:
+        with urllib.request.urlopen(url,timeout=40) as response:data=response.read(limit+1)
+    except (urllib.error.URLError,OSError) as error:raise network_failure(path.parent,error,label,url) from error
+    require(len(data)<=limit,'Скачанный компонент превышает разрешённый размер: '+label)
+    path.write_bytes(data)
 
 def merge_observed(previous,updates):
     result={**previous,**updates}

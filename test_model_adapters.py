@@ -133,6 +133,36 @@ class ManagerTests(unittest.TestCase):
    m=self.manager(tmp);m.app.coordinator.profiles[HOST]['experimental_adapter']='max'
    with patch('experimental.urllib.request.urlopen') as download,self.assertRaisesRegex(WizardError,'Android'):m.prepare_server(HOST,'192.168.1.2')
    download.assert_not_called()
+ def test_manual_dns_preparation_is_persisted_without_router_calls(self):
+  from rooting import CATALOG
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);m.app.coordinator.profiles[HOST]['experimental_adapter']='bergamot'
+   adb=Path(tmp)/'adb.exe';adb.touch();m.app.settings['adb']=str(adb);m.app.networks=[{'address':'172.16.1.5'}]
+   m.app.rooting.sessions={};m.app.rooting.start=MagicMock();m.app.router_dns.check=MagicMock();m.app.router_dns.apply=MagicMock()
+   with patch('experimental.download_asset') as download,patch('rooting.extract_checked'),patch('experimental.sha',return_value=CATALOG['oauth_sha256']):m.prepare_server(HOST,'172.16.1.5',manual_dns=True)
+   self.assertEqual(download.call_count,2);m.app.rooting.start.assert_called_once_with(HOST);m.app.router_dns.check.assert_not_called();m.app.router_dns.apply.assert_not_called()
+   session=m.app.rooting.sessions[HOST];self.assertTrue(session['manual_dns']);self.assertNotIn('target_dhcp',session)
+   self.assertTrue(json.loads((Path(session['directory'])/'session.json').read_text())['manual_dns'])
+ def test_bad_pc_address_is_rejected_before_download_or_router(self):
+  for address in [HOST,'172.16.1.99']:
+   with self.subTest(address=address),tempfile.TemporaryDirectory() as tmp:
+    m=self.manager(tmp);m.app.networks=[{'address':'172.16.1.5'}]
+    with patch('experimental.download_asset') as download,self.assertRaisesRegex(WizardError,'адрес'):m.prepare_server(HOST,address,manual_dns=True)
+    download.assert_not_called()
+ def test_adb_or_router_network_failure_names_correct_stage(self):
+  import urllib.error
+  from rooting import CATALOG
+  for stage in ['adb','router']:
+   with self.subTest(stage=stage),tempfile.TemporaryDirectory() as tmp:
+    m=self.manager(tmp);m.app.networks=[{'address':'172.16.1.5'}];m.app.settings['router']={'address':'172.16.1.1'}
+    adb=Path(tmp)/'adb.exe'
+    if stage=='router':adb.touch()
+    m.app.settings['adb']=str(adb);m.app.install_tools=MagicMock(side_effect=urllib.error.URLError('PRIVATE_FIXTURE'))
+    m.app.rooting.sessions={};m.app.rooting.start=MagicMock(side_effect=urllib.error.URLError('PRIVATE_FIXTURE'))
+    with patch('experimental.download_asset'),patch('rooting.extract_checked'),patch('experimental.sha',return_value=CATALOG['oauth_sha256']),self.assertRaises(WizardError) as raised:m.prepare_server(HOST,'172.16.1.5',manual_dns=stage=='adb')
+    message=str(raised.exception);self.assertNotIn('PRIVATE_FIXTURE',message);self.assertIn('dl.google.com' if stage=='adb' else '172.16.1.1',message)
+    self.assertIn('Android Platform Tools' if stage=='adb' else 'роутера',message)
+    self.assertEqual(m.app.rooting.start.call_count,0 if stage=='adb' else 1)
  def test_ca_write_requires_its_own_plan_confirmation_before_connection(self):
   from retail_ca import apply
   with tempfile.TemporaryDirectory() as tmp:

@@ -94,7 +94,9 @@ class RootManager:
             from model_adapters import MODELS as EXPERIMENTAL
             require(s['platform'] in EXPERIMENTAL and not s.get('approved_factory'),'Неверная сессия ADB без прошивки.')
         else:require(sha(fw)==CATALOG['models'][s['platform']]['sha256'],'Образ Root изменился. Повторно подготовьте его.')
-        if getattr(self,'app',None) and hasattr(self.app.router_dns,'plan_helper'):self.app.router_dns.plan_helper(host)
+        if s.get('manual_dns'):
+            require(not s.get('target_dhcp'),'В ручном режиме DNS не должно быть задания временного DHCP. Остановите прежнюю подготовку.')
+        elif getattr(self,'app',None) and hasattr(self.app.router_dns,'plan_helper'):self.app.router_dns.plan_helper(host)
         s['approved_factory']='';save(folder/'session.json',s)
         for old in ['stop.request','observed.json','launcher-error.json','dhcp-stop.request']:(folder/old).unlink(missing_ok=True)
         # Fixed helper and a private JSON path; no credentials are put on the command line.

@@ -1,13 +1,13 @@
 {
-  "version": "0.8.17",
-  "date": "2026-12-05",
+  "version": "0.8.18",
+  "date": "2026-12-06",
   "platforms": [
     "yandexmini_2",
     "yandexmidi"
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 487,
+  "tests_passed": 494,
   "ui_status_regression_checks": 231,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
@@ -176,5 +176,7 @@
   "chatgpt_chat_live_context_verified": true,
   "chatgpt_chat_voice_owner_verified": false,
   "frontend_version_from_page": true,
-  "release_checks_frontend_version": true
+  "release_checks_frontend_version": true,
+  "experimental_manual_dns_router_bypass": true,
+  "root_download_stage_diagnostics": true
 }

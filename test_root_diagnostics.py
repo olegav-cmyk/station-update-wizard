@@ -1,10 +1,10 @@
 """Startup failures remain actionable even when PowerShell produces no log."""
-import json,os,socket,tempfile,unittest
+import io,json,os,socket,ssl,tempfile,unittest,urllib.error
 from pathlib import Path
 from unittest.mock import Mock,patch
 from types import SimpleNamespace
 from core import WizardError
-from root_diagnostics import failure_details,record_failure,merge_observed
+from root_diagnostics import failure_details,record_failure,merge_observed,network_failure,download_asset
 from root_server import check_ports
 from rooting import RootManager,CATALOG
 
@@ -78,5 +78,47 @@ class RootDiagnosticsTests(unittest.TestCase):
                 return original(target,*args,**kwargs)
             with patch.object(Path,'open',opened):result=record_failure(path,windows_error(10013))
             self.assertFalse(result['diagnostic_written']);self.assertEqual(result['error_code'],10013);self.assertIn('WinError 10013',json.loads((path.parent/'observed.json').read_text())['message'])
+
+    @unittest.skipUnless(os.name=='nt','Windows Root launcher')
+    def test_manual_dns_does_not_contact_router_even_on_restart(self):
+        for manual in [True,False]:
+            with self.subTest(manual=manual),tempfile.TemporaryDirectory() as tmp:
+                root=object.__new__(RootManager);root.sessions={'172.16.1.11':{'phase':'stopped','directory':tmp,'kit':tmp,'platform':'bergamot','version':'adb-only','mode':'adb-only','manual_dns':manual}}
+                router=SimpleNamespace(plan_helper=Mock(side_effect=urllib.error.URLError('router unavailable')))
+                root.app=SimpleNamespace(router_dns=router);root.public=lambda:{};root.wait_ready=Mock()
+                with patch('rooting.subprocess.run',return_value=SimpleNamespace(returncode=0)) as launch:
+                    if manual:
+                        root.start('172.16.1.11');router.plan_helper.assert_not_called();launch.assert_called_once();root.wait_ready.assert_called_once()
+                        saved=json.loads((Path(tmp)/'session.json').read_text());self.assertTrue(saved['manual_dns']);self.assertNotIn('target_dhcp',saved)
+                    else:
+                        with self.assertRaises(urllib.error.URLError):root.start('172.16.1.11')
+                        router.plan_helper.assert_called_once_with('172.16.1.11');launch.assert_not_called()
+
+    @unittest.skipUnless(os.name=='nt','Windows Root launcher')
+    def test_manual_dns_rejects_leftover_temporary_dhcp_before_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=object.__new__(RootManager);root.public=lambda:{};root.sessions={'172.16.1.11':{'phase':'prepared','directory':tmp,'kit':tmp,'platform':'bergamot','version':'adb-only','mode':'adb-only','manual_dns':True,'target_dhcp':{'fixture':True}}}
+            with patch('rooting.subprocess.run') as launch,self.assertRaisesRegex(WizardError,'DHCP'):root.start('172.16.1.11')
+            launch.assert_not_called()
+
+    def test_download_error_names_stage_and_host_and_flushes_private_log(self):
+        for reason,expected in [(socket.gaierror(11001,'PRIVATE_FIXTURE'),'DNS'),(ssl.SSLCertVerificationError('PRIVATE_FIXTURE'),'сертификата TLS'),(TimeoutError('PRIVATE_FIXTURE'),'тайм-аут'),(ConnectionRefusedError('PRIVATE_FIXTURE'),'отклонено')]:
+            with self.subTest(reason=type(reason).__name__),tempfile.TemporaryDirectory() as tmp:
+                path=Path(tmp)/'asset.zip'
+                with patch('root_diagnostics.urllib.request.urlopen',side_effect=urllib.error.URLError(reason)),self.assertRaises(WizardError) as raised:download_asset('https://example.test/secret-token',path,10,'загрузка Root-kit')
+                message=str(raised.exception);self.assertIn(expected,message);self.assertIn('Root-kit',message);self.assertIn('example.test',message)
+                self.assertNotIn('PRIVATE_FIXTURE',message);self.assertNotIn('secret-token',message);self.assertFalse(path.exists())
+                self.assertIn('Traceback',(Path(tmp)/'network.PRIVATE.log').read_text(encoding='utf-8'))
+                self.assertEqual(json.loads((Path(tmp)/'network.PRIVATE.json').read_text())['source_host'],'example.test')
+
+    def test_http_error_is_distinct_from_router_and_download_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            message=str(network_failure(tmp,urllib.error.HTTPError('https://example.test/private',403,'private',{},None),'подготовка роутера','http://172.16.1.1/'))
+            self.assertIn('HTTP 403',message);self.assertIn('172.16.1.1',message);self.assertIn('роутера',message)
+            path=Path(tmp)/'asset'
+            with patch('root_diagnostics.urllib.request.urlopen',return_value=io.BytesIO(b'oversized')),self.assertRaisesRegex(WizardError,'размер'):download_asset('https://example.test',path,3,'Root-kit')
+            self.assertFalse(path.exists())
+            with patch('root_diagnostics.urllib.request.urlopen',return_value=io.BytesIO(b'OK')):download_asset('https://example.test',path,3,'Root-kit')
+            self.assertEqual(path.read_bytes(),b'OK')
 
 if __name__=='__main__':unittest.main()
