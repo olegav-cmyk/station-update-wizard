@@ -191,7 +191,7 @@ class ARMv7PackageTests(unittest.TestCase):
   d.run.side_effect=command;d.read.side_effect=lambda path:command('cat '+path)
   with tempfile.TemporaryDirectory() as tmp,patch('model_adapters.application_identity',return_value={'platform':'mango'}),patch('bridge_build.selected_package',return_value=None),patch('cleanup.preview',return_value={}),patch('inventory.socket.create_connection',side_effect=OSError):
    info=read_device(d,{'host':HOST},private=Path(tmp))
-  self.assertTrue(info['act_supported']);self.assertFalse(info['expert_update_available']);self.assertEqual(info['expert_integration_version'],'0.2.2-armv7')
+  self.assertTrue(info['act_supported']);self.assertFalse(info['expert_update_available']);self.assertEqual(info['expert_integration_version'],manifest['package_version']);self.assertTrue(info['expert_chat_supported'])
 
 class ApplicationBoundaryTests(unittest.TestCase):
  def test_direct_application_request_cannot_skip_experimental_guard(self):

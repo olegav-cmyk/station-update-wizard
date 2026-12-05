@@ -92,7 +92,7 @@ class BridgeBuilder:
             archive=folder/'upstream.zip';fetch('https://codeload.github.com/skrashevich/quasar-bridge/zip/'+commit,archive,40*1024*1024);extract_zip(archive,source)
             patch=BUNDLE/PATCH;manifest=json.loads((BUNDLE/'manifest.json').read_text(encoding='utf-8'));require(sha(patch)==manifest['patch_sha256'],'Изменился проверенный патч Expert/Действуй.')
             self.status('building','Проверка совместимости и применение патча Эксперт/Действуй и дополнительных API…',upstream_commit=commit)
-            self.run([git,'apply','--check',patch],source);self.run([git,'apply',patch],source)
+            self.run([git,'-c','core.autocrlf=false','apply','--check',patch],source);self.run([git,'-c','core.autocrlf=false','apply',patch],source)
             match=re.search(r'^go\s+(\d+)\.(\d+)(?:\.(\d+))?',(source/'go.mod').read_text(),re.M);require(match,'Не определена версия Go.');required=tuple(int(x or 0) for x in match.groups());go=self.go_tool(required)
             env=os.environ.copy();env.update(GOOS='linux',GOARCH='arm64',CGO_ENABLED='0',GOTOOLCHAIN='local',GOWORK='off',GOENV='off',GOFLAGS='',GOSUMDB='sum.golang.org',GOPROXY='https://proxy.golang.org,direct',GOINSECURE='',GONOSUMDB='')
             if self.app.settings.get('bridge_build',{}).get('module_cache'):env['GOMODCACHE']=self.app.settings['bridge_build']['module_cache']

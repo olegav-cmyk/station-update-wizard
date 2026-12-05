@@ -58,8 +58,9 @@ def restore(c,job,transport,adb=False,start=True):
         transport.put(binary,temp)
         run('set -eu; test "$(sha256sum '+temp+' | cut -d " " -f1)" = '+digest+'; test ! -e '+BINARY+'; chmod 755 '+temp+'; mv '+temp+' '+BINARY+'; sync')
     require(run('sha256sum '+BINARY).decode().split()[0]==digest,'Возврат Bridge не подтверждён по SHA-256.')
-    require(run('cat /data/opt/quasar-bridge/config.json')==(c.jobdir(job)/'bridge.config.json').read_bytes(),'Настройки Bridge изменились. Копия на ПК сохранена.')
-    if (c.jobdir(job)/'bridge.env').exists():require(run('cat /data/opt/quasar-bridge/runtime.env')==(c.jobdir(job)/'bridge.env').read_bytes(),'Окружение Bridge изменилось.')
+    # ADB shell normalizes CR bytes in output; hash on the device to preserve exact bytes.
+    require(run('sha256sum /data/opt/quasar-bridge/config.json').decode().split()[0]==sha(c.jobdir(job)/'bridge.config.json'),'Настройки Bridge изменились. Копия на ПК сохранена.')
+    if (c.jobdir(job)/'bridge.env').exists():require(run('sha256sum /data/opt/quasar-bridge/runtime.env').decode().split()[0]==sha(c.jobdir(job)/'bridge.env'),'Окружение Bridge изменилось.')
     if start:
         run('sh /data/opt/quasar-bridge/app/control.sh check; sh /data/opt/quasar-bridge/app/control.sh start')
         for _ in range(20):

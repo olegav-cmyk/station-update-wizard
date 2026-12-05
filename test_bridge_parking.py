@@ -22,6 +22,8 @@ class Device:
         if 'BRIDGE_RETURN_PATH_OK' in cmd:return b'BRIDGE_RETURN_PATH_OK'
         if cmd=='df -k /data':return ('Filesystem Blocks Used Available\n/data 100000 0 '+str(self.free_before if self.present else self.free_after)).encode()
         if cmd.startswith('if test -e '):return ((DIGEST if not self.other_sha else 'f'*64)+' active').encode() if self.present else b''
+        if cmd=='sha256sum /data/opt/quasar-bridge/config.json':return (core.sha(self.case.folder/'bridge.config.json')+' config').encode()
+        if cmd=='sha256sum /data/opt/quasar-bridge/runtime.env':return (core.sha(self.case.folder/'bridge.env')+' env').encode()
         if cmd.startswith('sha256sum '):return ((DIGEST if not self.other_sha else 'f'*64)+' active').encode()
         if cmd=='cat /data/opt/quasar-bridge/config.json':return b'{}'
         if cmd.endswith('control.sh stop'):
@@ -38,6 +40,12 @@ class Device:
     shell=run
 
 class ParkingTests(unittest.TestCase):
+    def test_adb_checks_config_and_env_hashes_without_normalizing_crlf(self):
+        self.parked();(self.folder/'bridge.config.json').write_bytes(b'{\r\n}\r\n');(self.folder/'bridge.env').write_bytes(b'X=1\r\n')
+        parking.restore(self.c,self.j,self.d,adb=True,start=False)
+        self.assertEqual(self.j['bridge_parking']['state'],'returned')
+        self.assertNotIn('cat /data/opt/quasar-bridge/config.json',self.d.commands)
+        self.assertIn('sha256sum /data/opt/quasar-bridge/runtime.env',self.d.commands)
     def test_adb_path_guard_requires_marker_before_any_binary_transfer(self):
         self.parked();self.d.firmware='new';original=self.d.run
         def run(cmd,**kw):return b'' if 'BRIDGE_RETURN_PATH_OK' in cmd else original(cmd,**kw)

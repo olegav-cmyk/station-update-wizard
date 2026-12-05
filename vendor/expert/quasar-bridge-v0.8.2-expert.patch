@@ -419,10 +419,10 @@ index 0000000..e5ec19a
 +}
 diff --git a/cmd/quasar-bridge/expert_act_tasks.go b/cmd/quasar-bridge/expert_act_tasks.go
 new file mode 100644
-index 0000000..95027d3
+index 0000000..9c5c5eb
 --- /dev/null
 +++ b/cmd/quasar-bridge/expert_act_tasks.go
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,159 @@
 +package main
 +
 +import (
@@ -526,6 +526,10 @@ index 0000000..95027d3
 +	if task != nil && task.Status == "running" {
 +		a.mu.Unlock()
 +		return "Предыдущая задача Действуй ещё выполняется. Спросите у агента статус или откройте задачу на сайте Алисы.", nil
++	}
++	if expertChatCommand(msg) {
++		a.mu.Unlock()
++		return a.delegate.Complete(ctx, msg, false)
 +	}
 +	if len(a.tasks) >= 32 && task == nil {
 +		for k, t := range a.tasks {
@@ -797,12 +801,341 @@ index 0000000..5cfa4d7
 +func TestExpertAuthAccountMismatch(t *testing.T){a,original:=authFixture(t,`{"isLoggedIn":true,"login":"someone-else","icookie":"fresh-session-cookie-value-12345","yandexuid":"9999"}`);if err:=a.Ensure(context.Background(),true);err==nil{t.Fatal("wrong account accepted")};after,_:=os.ReadFile(a.sessionPath);if string(original)!=string(after){t.Fatal("wrong account overwrote session")}}
 +
 +func TestExpertAuthRetryPolicy(t *testing.T){if expertAuthRetryDelay(errors.New("temporary network"))!=time.Minute{t.Fatal("temporary failure must retry in one minute")};if expertAuthRetryDelay(nil)!=time.Hour{t.Fatal("healthy refresh period changed")};if expertAuthRetryDelay(errExpertReauth)!=time.Hour{t.Fatal("revoked session must not retry aggressively")}}
+diff --git a/cmd/quasar-bridge/expert_chats.go b/cmd/quasar-bridge/expert_chats.go
+new file mode 100644
+index 0000000..2e59dc5
+--- /dev/null
++++ b/cmd/quasar-bridge/expert_chats.go
+@@ -0,0 +1,115 @@
++package main
++
++import (
++	"context"
++	"log/slog"
++	"path/filepath"
++	"quasarbridge/internal/dialogue"
++	"quasarbridge/internal/expertchats"
++	"quasarbridge/internal/llm"
++	"time"
++)
++
++type expertDiagnosticKey struct{}
++
++func expertChatCommand(msg []llm.Message) bool {
++	prompt := ""
++	for _, m := range msg {
++		if m.Role == "user" {
++			prompt = m.Content
++		}
++	}
++	_, ok := expertchats.ParseCommand(prompt)
++	return ok
++}
++func (a *expertAuth) AccountHash() string {
++	a.mu.Lock()
++	defer a.mu.Unlock()
++	return a.state.AccountHash
++}
++func (e *expertDirect) chatStore() expertchats.Store {
++	return expertchats.Store{Path: filepath.Join(filepath.Dir(e.path), "chats-state.json")}
++}
++func (e *expertDirect) chooseChat(ctx context.Context, s expertSession, key, prompt string, continued bool) (string, string, error) {
++	settings, command := expertchats.ParseCommand(prompt)
++	if e.chatBlocked == nil {
++		e.chatBlocked = map[string]bool{}
++	}
++	if !command && e.chatBlocked[key] {
++		return "", "Сначала выберите чат заново: начни новый чат, продолжи последний чат колонки или продолжи чат с названием и название.", nil
++	}
++	if !command && continued && e.dialogs[key] != "" {
++		return e.dialogs[key], "", nil
++	}
++	diagnostic, _ := ctx.Value(expertDiagnosticKey{}).(bool)
++	if !command && !diagnostic {
++		var err error
++		settings, err = expertchats.LoadSettings(filepath.Join(filepath.Dir(e.path), "chats-settings.json"))
++		if err != nil {
++			e.chatBlocked[key] = true
++			return "", err.Error(), nil
++		}
++	}
++	if diagnostic && !command {
++		settings = expertchats.Settings{Mode: "new"}
++	}
++	if err := settings.Validate(); err != nil {
++		e.chatBlocked[key] = true
++		return "", err.Error(), nil
++	}
++	account := e.auth.AccountHash()
++	speaker := dialogue.SpeakerKey(ctx)
++	var last *expertchats.Ref
++	if settings.Mode == "station" {
++		r, ok, err := e.chatStore().Last(account, speaker, string(e.mode))
++		if err != nil {
++			e.chatBlocked[key] = true
++			return "", err.Error(), nil
++		}
++		if ok {
++			last = &r
++		}
++	}
++	var refs []expertchats.Ref
++	if settings.Mode == "account" || settings.Mode == "named" || last != nil {
++		sync := exObj(exObj(s.Sync["event"])["payload"])
++		app := exObj(exObj(sync["vins"])["application"])
++		client := expertchats.Client{HTTP: e.auth.WSClient(), BaseURL: e.historyEndpoint, AppID: exStr(app["app_id"]), UUID: exStr(sync["uuid"]), DeviceID: exStr(app["device_id"])}
++		var err error
++		refs, err = client.List(ctx)
++		if err != nil {
++			e.chatBlocked[key] = true
++			return "", err.Error(), nil
++		}
++	}
++	ref, err := expertchats.Choose(settings, string(e.mode), last, refs)
++	if err != nil {
++		e.chatBlocked[key] = true
++		return "", err.Error(), nil
++	}
++	if ref.ID == "" {
++		ref = expertchats.Ref{ID: exID(), Mode: string(e.mode)}
++	}
++	e.dialogs[key] = ref.ID
++	delete(e.chatBlocked, key)
++	if command {
++		message := "Чат выбран. Что хотите спросить?"
++		if settings.Mode == "new" {
++			message = "Новый чат выбран. Что хотите спросить?"
++		}
++		if settings.Mode == "station" && last == nil {
++			message = "У колонки ещё нет сохранённого чата этого режима. Выбран новый чат. Что хотите спросить?"
++		}
++		return ref.ID, message, nil
++	}
++	return ref.ID, "", nil
++}
++func (e *expertDirect) rememberChat(ctx context.Context, id string) {
++	diagnostic, _ := ctx.Value(expertDiagnosticKey{}).(bool)
++	if diagnostic {
++		return
++	}
++	if err := e.chatStore().Remember(e.auth.AccountHash(), dialogue.SpeakerKey(ctx), expertchats.Ref{ID: id, Mode: string(e.mode), Updated: time.Now().UnixMilli()}); err != nil {
++		slog.Warn("expert_chat_state_not_saved")
++	}
++}
+diff --git a/cmd/quasar-bridge/expert_chats_test.go b/cmd/quasar-bridge/expert_chats_test.go
+new file mode 100644
+index 0000000..e1cd180
+--- /dev/null
++++ b/cmd/quasar-bridge/expert_chats_test.go
+@@ -0,0 +1,202 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"github.com/coder/websocket"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"quasarbridge/internal/dialogue"
++	"quasarbridge/internal/expertchats"
++	"quasarbridge/internal/llm"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++)
++
++func chatFixture(t *testing.T) (*expertDirect, *[]string) {
++	t.Helper()
++	auth, _ := authFixture(t, `{"isLoggedIn":true,"login":"fixture","icookie":"fresh-session-cookie-value-12345","yandexuid":"12345"}`)
++	session := expertSession{Sync: expertMap{"event": expertMap{"header": expertMap{}, "payload": expertMap{}}}, Input: expertMap{"event": expertMap{"header": expertMap{}, "payload": expertMap{"header": expertMap{"dialog_id": "template-dialog", "request_id": "template-request"}, "request": expertMap{"event": expertMap{}, "additional_options": expertMap{}}}}}}
++	raw, _ := json.Marshal(session)
++	os.WriteFile(auth.sessionPath, raw, 0600)
++	ids := []string{}
++	var mu sync.Mutex
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path == "/dialog/list" {
++			mu.Lock()
++			defer mu.Unlock()
++			objects := []any{}
++			seen := map[string]bool{}
++			for _, id := range ids {
++				if seen[id] {
++					continue
++				}
++				seen[id] = true
++				objects = append(objects, map[string]any{"dialog": map[string]any{"dialog_id": id, "title": "Fixture chat", "last_update_ts_ms": "10", "alice_2_settings": map[string]any{"preset": "agents_RnServiceAliceExpert"}}})
++			}
++			json.NewEncoder(w).Encode(map[string]any{"objects": objects})
++			return
++		}
++		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{"alice.yandex.ru"}})
++		if err != nil {
++			return
++		}
++		defer ws.CloseNow()
++		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++		defer cancel()
++		ws.Read(ctx)
++		_, data, err := ws.Read(ctx)
++		if err != nil {
++			return
++		}
++		var in expertMap
++		json.Unmarshal(data, &in)
++		p := exObj(exObj(in["event"])["payload"])
++		h := exObj(p["header"])
++		rid := exStr(h["request_id"])
++		mu.Lock()
++		ids = append(ids, exStr(h["dialog_id"]))
++		mu.Unlock()
++		frames := []string{fmt.Sprintf(`{"directive":{"header":{"name":"VinsResponse","refMessageId":%q},"payload":{"effective_alice_2_settings":{"preset":"agents_RnServiceAliceExpert"}}}}`, rid), fmt.Sprintf(`{"directive":{"header":{"name":"DeferredAliceResponse"},"payload":{"json_response":{"request_id":%q,"is_last":true,"base_response":{"cards":[{"neuro_structured_blocks_card":{"plain_text":"4"}}]}}}}}`, rid)}
++		for _, f := range frames {
++			if ws.Write(ctx, websocket.MessageText, []byte(f)) != nil {
++				return
++			}
++		}
++	}))
++	t.Cleanup(server.Close)
++	e := &expertDirect{path: auth.sessionPath, auth: auth, mode: modeExpert, endpoint: "ws" + strings.TrimPrefix(server.URL, "http"), historyEndpoint: server.URL}
++	return e, &ids
++}
++func chatAsk(t *testing.T, e *expertDirect, ctx context.Context, text string) string {
++	t.Helper()
++	answer, err := e.completeDirect(ctx, []llm.Message{{Role: "user", Content: text}}, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return answer
++}
++func TestExpertChatStationDefaultSurvivesVoiceSessionAndBridgeRestart(t *testing.T) {
++	e, ids := chatFixture(t)
++	ctx := dialogue.WithSpeaker(context.Background(), "station-a")
++	if chatAsk(t, e, ctx, "first") != "4" {
++		t.Fatal("missing answer")
++	}
++	fresh := &expertDirect{path: e.path, auth: e.auth, mode: e.mode, endpoint: e.endpoint, historyEndpoint: e.historyEndpoint}
++	chatAsk(t, fresh, ctx, "second independent voice session")
++	if len(*ids) != 2 || (*ids)[0] != (*ids)[1] {
++		t.Fatal("did not resume same server dialog", *ids)
++	}
++}
++func TestExpertChatExplicitNewAndDiagnosticDoNotLoseStationChoice(t *testing.T) {
++	e, ids := chatFixture(t)
++	ctx := dialogue.WithSpeaker(context.Background(), "station-a")
++	chatAsk(t, e, ctx, "first")
++	first := (*ids)[0]
++	diag := context.WithValue(dialogue.WithSpeaker(context.Background(), "diagnostic"), expertDiagnosticKey{}, true)
++	chatAsk(t, e, diag, "health check")
++	r, ok, err := e.chatStore().Last(e.auth.AccountHash(), dialogue.SpeakerKey(ctx), "expert")
++	if err != nil || !ok || r.ID != first {
++		t.Fatal("diagnostics changed station chat")
++	}
++	chatAsk(t, e, ctx, "Начни новый чат")
++	if len(*ids) != 2 {
++		t.Fatal("control command sent to server")
++	}
++	answer, err := e.completeDirect(ctx, []llm.Message{{Role: "user", Content: "Начни новый чат"}, {Role: "assistant", Content: "Выбран"}, {Role: "user", Content: "next"}}, false)
++	if err != nil || answer != "4" || (*ids)[2] == first {
++		t.Fatal("new selection ignored", err)
++	}
++}
++func TestExpertChatNamedSelectionAndMissingNameNeverSendControlPrompt(t *testing.T) {
++	e, ids := chatFixture(t)
++	ctx := dialogue.WithSpeaker(context.Background(), "station-a")
++	chatAsk(t, e, ctx, "first")
++	first := (*ids)[0]
++	if !strings.Contains(chatAsk(t, e, ctx, "Продолжи чат с названием Fixture chat"), "Чат выбран") {
++		t.Fatal("named chat not selected")
++	}
++	answer, err := e.completeDirect(ctx, []llm.Message{{Role: "user", Content: "Продолжи чат с названием Fixture chat"}, {Role: "assistant", Content: "Выбран"}, {Role: "user", Content: "question"}}, false)
++	if err != nil || answer != "4" || len(*ids) != 2 || (*ids)[1] != first {
++		t.Fatal("named dialog lost", err)
++	}
++	before := len(*ids)
++	if !strings.Contains(chatAsk(t, e, ctx, "Продолжи чат с названием missing"), "не найден") {
++		t.Fatal("missing title accepted")
++	}
++	if len(*ids) != before {
++		t.Fatal("control command sent as a prompt")
++	}
++}
++func TestExpertChatSettingsNewMakesSeparateSessions(t *testing.T) {
++	e, ids := chatFixture(t)
++	os.WriteFile(filepath.Join(filepath.Dir(e.path), "chats-settings.json"), []byte(`{"mode":"new"}`), 0600)
++	ctx := dialogue.WithSpeaker(context.Background(), "station")
++	chatAsk(t, e, ctx, "one")
++	chatAsk(t, e, ctx, "two")
++	if (*ids)[0] == (*ids)[1] {
++		t.Fatal("new mode resumed")
++	}
++}
++
++// Opt-in live check uses private copies, creates one test chat, and sends no tasks/actions.
++func TestExpertChatLiveContinuation(t *testing.T) {
++	dir := os.Getenv("QUASAR_EXPERT_CHAT_LIVE_DIR")
++	if dir == "" {
++		t.Skip("opt-in live check")
++	}
++	path := filepath.Join(dir, "session.json")
++	auth := &expertAuth{path: filepath.Join(dir, "auth.json"), sessionPath: path}
++	ctx, cancel := context.WithTimeout(dialogue.WithSpeaker(context.Background(), "wizard-expert-chat-live"), 3*time.Minute)
++	defer cancel()
++	e := &expertDirect{path: path, auth: auth, mode: modeExpert}
++	nonce := "сапфир" + fmt.Sprint(time.Now().Unix()%100000)
++	first := chatAsk(t, e, ctx, "Это технический тест памяти. Запомни кодовое слово "+nonce+". Ответь только: запомнил.")
++	if first == "" {
++		t.Fatal("no first answer")
++	}
++	fresh := &expertDirect{path: path, auth: auth, mode: modeExpert}
++	answer := chatAsk(t, fresh, ctx, "Какое кодовое слово я попросил запомнить? Ответь только кодовым словом.")
++	if !strings.Contains(strings.ToLower(answer), nonce) {
++		t.Fatal("old server context was not continued")
++	}
++	account := auth.AccountHash()
++	ref, ok, err := fresh.chatStore().Last(account, dialogue.SpeakerKey(ctx), "expert")
++	if err != nil || !ok {
++		t.Fatal("state missing")
++	}
++	var s expertSession
++	raw, _ := os.ReadFile(path)
++	json.Unmarshal(raw, &s)
++	sync := exObj(exObj(s.Sync["event"])["payload"])
++	app := exObj(exObj(sync["vins"])["application"])
++	client := expertchats.Client{HTTP: auth.WSClient(), AppID: exStr(app["app_id"]), UUID: exStr(sync["uuid"]), DeviceID: exStr(app["device_id"])}
++	refs, err := client.List(ctx)
++	if err != nil {
++		t.Fatal("history read failed")
++	}
++	title := ""
++	for _, r := range refs {
++		if r.ID == ref.ID {
++			title = r.Title
++		}
++	}
++	if title == "" {
++		t.Fatal("test chat title missing")
++	}
++	command := "Продолжи чат с названием " + title
++	reply := chatAsk(t, fresh, ctx, command)
++	if !strings.Contains(reply, "Чат выбран") {
++		t.Fatal("live named choice failed")
++	}
++	answer, err = fresh.completeDirect(ctx, []llm.Message{{Role: "user", Content: command}, {Role: "assistant", Content: reply}, {Role: "user", Content: "Повтори кодовое слово."}}, false)
++	if err != nil || !strings.Contains(strings.ToLower(answer), nonce) {
++		t.Fatal("named chat context lost")
++	}
++	t.Log("live independent-session/restart/named continuation verified; no private titles or IDs logged")
++}
 diff --git a/cmd/quasar-bridge/expert_direct.go b/cmd/quasar-bridge/expert_direct.go
 new file mode 100644
-index 0000000..50f97e8
+index 0000000..67f2cb3
 --- /dev/null
 +++ b/cmd/quasar-bridge/expert_direct.go
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,436 @@
 +package main
 +
 +import (
@@ -930,12 +1263,14 @@ index 0000000..50f97e8
 +}
 +
 +type expertDirect struct {
-+	path     string
-+	auth     *expertAuth
-+	mode     expertMode
-+	mu       sync.Mutex
-+	dialogs  map[string]string
-+	endpoint string
++	path            string
++	auth            *expertAuth
++	mode            expertMode
++	mu              sync.Mutex
++	dialogs         map[string]string
++	endpoint        string
++	historyEndpoint string
++	chatBlocked     map[string]bool
 +}
 +
 +func (e *expertDirect) Complete(ctx context.Context, msg []llm.Message, b bool) (string, error) {
@@ -999,13 +1334,16 @@ index 0000000..50f97e8
 +	}
 +	sum := sha256.Sum256([]byte(dialogue.SpeakerKey(ctx) + "|" + string(e.mode) + "|" + first))
 +	key := fmt.Sprintf("%x", sum)
-+	dialog := e.dialogs[key]
-+	if !continued || dialog == "" {
-+		dialog = exID()
-+		e.dialogs[key] = dialog
++	dialog, controlReply, err := e.chooseChat(ctx, s, key, prompt, continued)
++	if err != nil {
++		return "", err
++	}
++	if controlReply != "" {
++		return controlReply, nil
 +	}
 +	if len(e.dialogs) > 64 {
 +		e.dialogs = map[string]string{key: dialog}
++		e.chatBlocked = map[string]bool{}
 +	}
 +	endpoint := e.endpoint
 +	if endpoint == "" {
@@ -1094,6 +1432,7 @@ index 0000000..50f97e8
 +		}
 +		base := exObj(jr["base_response"])
 +		if e.mode == modeAct && verified && agentNeedsWeb(base) {
++			e.rememberChat(ctx, dialog)
 +			return "Режиму Действуй требуется уточнение, подтверждение или подключение сервиса. Откройте задачу в разделе Действуй на сайте Алисы. Я не подтверждал действия автоматически.", nil
 +		}
 +		cards, _ := base["cards"].([]any)
@@ -1109,6 +1448,7 @@ index 0000000..50f97e8
 +			if result == "" {
 +				return "", errors.New("expert final answer missing")
 +			}
++			e.rememberChat(ctx, dialog)
 +			return strings.TrimSpace(result), nil
 +		}
 +	}
@@ -1259,6 +1599,18 @@ index 567e93a..fe88d77 100644
  	if err := engine.SetRouting(cfg.Routing); err != nil {
  		slog.Error("routing rejected", "error", err)
  		os.Exit(1)
+diff --git a/cmd/quasar-bridge/query.go b/cmd/quasar-bridge/query.go
+index d0dbfe0..ac901cc 100644
+--- a/cmd/quasar-bridge/query.go
++++ b/cmd/quasar-bridge/query.go
+@@ -23,6 +23,7 @@ type queryPlayback struct {
+ 
+ // resolveQuery captures speaker audio requests without a physical player transport.
+ func resolveQuery(ctx context.Context, resolver bridge.Resolver, queue *assistant.MusicQueue, text string, yandexQuery func(context.Context, string) (string, error)) (queryResolution, error) {
++	ctx = context.WithValue(ctx, expertDiagnosticKey{}, true)
+ 	var playback []queryPlayback
+ 	if dialogue.SpeakerKey(ctx) == "" {
+ 		ctx = dialogue.WithSpeaker(ctx, "query-diagnostics")
 diff --git a/internal/bridge/engine.go b/internal/bridge/engine.go
 index 3246be3..f7cbb09 100644
 --- a/internal/bridge/engine.go
@@ -1453,4 +1805,605 @@ index 0000000..dddf63d
 + e.ResetVoiceSession(fresh)
 + if d:=e.Decide(fresh,"Ты кто?");d.Route!="yandex"{t.Fatalf("new illuminated session leaked old ChatGPT: %+v",d)}
 + if d:=e.Decide(withVoiceTurn(base,4),"Почему?");d.Route!="yandex"{t.Fatalf("Alice-only session hijacked: %+v",d)}
++}
+diff --git a/internal/expertchats/chats.go b/internal/expertchats/chats.go
+new file mode 100644
+index 0000000..226a7a0
+--- /dev/null
++++ b/internal/expertchats/chats.go
+@@ -0,0 +1,386 @@
++// Package expertchats selects existing Alice chats without sending prompts.
++package expertchats
++
++import (
++	"bytes"
++	"context"
++	"crypto/sha256"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"net/http"
++	"net/url"
++	"os"
++	"path/filepath"
++	"regexp"
++	"sort"
++	"strings"
++	"sync"
++	"time"
++	"unicode/utf8"
++)
++
++type Settings struct {
++	Mode  string `json:"mode"`
++	Title string `json:"title,omitempty"`
++}
++type Ref struct {
++	ID      string `json:"id"`
++	Title   string `json:"title,omitempty"`
++	Mode    string `json:"mode"`
++	Updated int64  `json:"updated"`
++}
++
++var ErrMissing = errors.New("Чат не найден или удалён. Назовите другой чат либо скажите: начни новый чат.")
++var ErrAmbiguous = errors.New("Есть несколько чатов с таким названием. Переименуйте нужный чат на сайте Алисы, чтобы название было уникальным.")
++var ErrMode = errors.New("Этот чат открыт в другом режиме. Выберите чат текущего режима Эксперт или Действуй.")
++var ErrHistory = errors.New("Не удалось прочитать историю Алисы. Выбранный чат не заменялся новым; попробуйте позже.")
++var ErrState = errors.New("Не удалось прочитать сохранённый выбор чата на колонке. Проверьте файл состояния; новый чат не создавался.")
++
++func (s Settings) Validate() error {
++	switch s.Mode {
++	case "new", "station", "account":
++		if s.Title != "" {
++			return errors.New("Название нужно только для выбора чата по названию.")
++		}
++	case "named":
++		if strings.TrimSpace(s.Title) == "" || utf8.RuneCountInString(s.Title) > 512 {
++			return errors.New("Укажите название чата длиной до 512 символов.")
++		}
++	default:
++		return errors.New("Неизвестный режим выбора чата.")
++	}
++	return nil
++}
++func LoadSettings(path string) (Settings, error) {
++	s := Settings{Mode: "station"}
++	raw, err := readPrivate(path, 4096)
++	if os.IsNotExist(err) {
++		return s, nil
++	}
++	if err != nil {
++		return s, ErrState
++	}
++	if json.Unmarshal(raw, &s) != nil {
++		return s, ErrState
++	}
++	return s, s.Validate()
++}
++func Normalize(s string) string {
++	return strings.Join(strings.Fields(strings.ReplaceAll(strings.ToLower(strings.Trim(s, " \t\r\n«»\"'.,!?;:")), "ё", "е")), " ")
++}
++
++var newCommand = regexp.MustCompile(`(?i)^(?:начни|создай|открой|начать) новый (?:чат|диалог)$`)
++var stationCommand = regexp.MustCompile(`(?i)^(?:продолжи|открой) последний (?:чат|диалог)(?: (?:этой )?колонки)?$`)
++var accountCommand = regexp.MustCompile(`(?i)^(?:продолжи|открой) последний (?:чат|диалог) (?:алисы|аккаунта|в аккаунте)$`)
++var namedCommand = regexp.MustCompile(`(?i)^(?:продолжи|открой) чат (?:с названием |под названием |по названию )?(.+)$`)
++
++func ParseCommand(prompt string) (Settings, bool) {
++	text := strings.Join(strings.Fields(strings.TrimSpace(prompt)), " ")
++	clean := strings.TrimRight(text, ".!? ")
++	switch {
++	case newCommand.MatchString(clean):
++		return Settings{Mode: "new"}, true
++	case accountCommand.MatchString(clean):
++		return Settings{Mode: "account"}, true
++	case stationCommand.MatchString(clean):
++		return Settings{Mode: "station"}, true
++	}
++	if m := namedCommand.FindStringSubmatch(clean); len(m) == 2 {
++		s := Settings{Mode: "named", Title: strings.Trim(m[1], " «»\"'")}
++		return s, true
++	}
++	return Settings{}, false
++}
++
++func readPrivate(path string, limit int64) ([]byte, error) {
++	st, err := os.Lstat(path)
++	if err != nil {
++		return nil, err
++	}
++	if !st.Mode().IsRegular() || st.Size() > limit {
++		return nil, ErrState
++	}
++	return os.ReadFile(path)
++}
++
++type diskState struct {
++	Version int            `json:"version"`
++	Account string         `json:"account"`
++	Last    map[string]Ref `json:"last"`
++}
++
++var stateMu sync.Mutex
++
++type Store struct{ Path string }
++
++func stateKey(speaker, mode string) string {
++	return fmt.Sprintf("%x", sha256.Sum256([]byte(speaker+"|"+mode)))
++}
++func (s Store) load(account string) (diskState, error) {
++	st := diskState{Version: 1, Account: account, Last: map[string]Ref{}}
++	raw, err := readPrivate(s.Path, 256<<10)
++	if os.IsNotExist(err) {
++		return st, nil
++	}
++	if err != nil {
++		return st, ErrState
++	}
++	var old diskState
++	if json.Unmarshal(raw, &old) != nil || old.Version != 1 || old.Last == nil {
++		return st, ErrState
++	}
++	if old.Account != account {
++		return st, nil
++	}
++	return old, nil
++}
++func (s Store) Last(account, speaker, mode string) (Ref, bool, error) {
++	stateMu.Lock()
++	defer stateMu.Unlock()
++	st, err := s.load(account)
++	if err != nil {
++		return Ref{}, false, err
++	}
++	r, ok := st.Last[stateKey(speaker, mode)]
++	return r, ok, nil
++}
++func (s Store) Remember(account, speaker string, r Ref) error {
++	stateMu.Lock()
++	defer stateMu.Unlock()
++	if account == "" || speaker == "" || r.ID == "" {
++		return ErrState
++	}
++	st, err := s.load(account)
++	if err != nil {
++		return err
++	}
++	st.Last[stateKey(speaker, r.Mode)] = r
++	if len(st.Last) > 256 {
++		keys := make([]string, 0, len(st.Last))
++		for k := range st.Last {
++			keys = append(keys, k)
++		}
++		sort.Slice(keys, func(i, j int) bool { return st.Last[keys[i]].Updated < st.Last[keys[j]].Updated })
++		for _, k := range keys[:len(keys)-256] {
++			delete(st.Last, k)
++		}
++	}
++	raw, err := json.Marshal(st)
++	if err != nil {
++		return err
++	}
++	return atomic(s.Path, raw)
++}
++func atomic(path string, raw []byte) error {
++	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
++		return err
++	}
++	f, err := os.CreateTemp(filepath.Dir(path), ".chat-state-*")
++	if err != nil {
++		return err
++	}
++	name := f.Name()
++	defer os.Remove(name)
++	if _, err = f.Write(raw); err == nil {
++		err = f.Sync()
++	}
++	if e := f.Close(); err == nil {
++		err = e
++	}
++	if err != nil {
++		return err
++	}
++	return os.Rename(name, path)
++}
++
++type Client struct {
++	HTTP                  *http.Client
++	BaseURL               string
++	AppID, UUID, DeviceID string
++}
++type remoteDialog struct {
++	ID       string      `json:"dialog_id"`
++	Title    string      `json:"title"`
++	Original string      `json:"original_title"`
++	Updated  json.Number `json:"last_update_ts_ms"`
++	Type     string      `json:"dialog_type"`
++	State    string      `json:"dialog_state"`
++	Settings struct {
++		Preset string `json:"preset"`
++	} `json:"alice_2_settings"`
++}
++
++func (d remoteDialog) ref() Ref {
++	mode := ""
++	switch d.Settings.Preset {
++	case "agents_RnServiceAliceExpert":
++		mode = "expert"
++	case "jeeves_agent_mode":
++		mode = "act"
++	}
++	title := d.Title
++	if title == "" {
++		title = d.Original
++	}
++	at, _ := d.Updated.Int64()
++	return Ref{ID: d.ID, Title: title, Mode: mode, Updated: at}
++}
++func (c Client) List(ctx context.Context) ([]Ref, error) {
++	base := c.BaseURL
++	if base == "" {
++		base = "https://rpc.alice.yandex.ru"
++	}
++	u, err := url.Parse(base)
++	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
++		return nil, ErrHistory
++	}
++	if !(u.Scheme == "https" && u.Host == "rpc.alice.yandex.ru") && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost")) {
++		return nil, ErrHistory
++	}
++	client := http.Client{Timeout: 20 * time.Second}
++	if c.HTTP != nil {
++		client = *c.HTTP
++		client.Timeout = 20 * time.Second
++	}
++	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
++	folders := []string{""}
++	seenFolders := map[string]bool{"": true}
++	seenIDs := map[string]bool{}
++	out := []Ref{}
++	pages := 0
++	for fi := 0; fi < len(folders); fi++ {
++		token := ""
++		tokens := map[string]bool{}
++		for {
++			pages++
++			if pages > 40 {
++				return nil, ErrHistory
++			}
++			body := map[string]any{"limit": 50}
++			if folders[fi] != "" {
++				body["folder_id"] = folders[fi]
++			}
++			if token != "" {
++				body["continuation_token"] = token
++			}
++			raw, _ := json.Marshal(body)
++			req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/dialog/list", bytes.NewReader(raw))
++			if err != nil {
++				return nil, ErrHistory
++			}
++			for k, v := range map[string]string{"Content-Type": "application/json", "Accept": "application/json", "Origin": "https://alice.yandex.ru", "X-Ya-App-Id": c.AppID, "X-Ya-Uuid": c.UUID, "X-Ya-Device-Id": c.DeviceID, "X-Ya-Language": "ru"} {
++				req.Header.Set(k, v)
++			}
++			application, _ := json.Marshal(map[string]string{"app_id": c.AppID, "uuid": c.UUID, "device_id": c.DeviceID, "lang": "ru", "timezone": "Europe/Moscow"})
++			req.Header.Set("X-Ya-Application", string(application))
++			resp, err := client.Do(req)
++			if err != nil {
++				return nil, ErrHistory
++			}
++			raw, err = io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
++			resp.Body.Close()
++			if err != nil || len(raw) > 4<<20 || resp.StatusCode != 200 {
++				return nil, ErrHistory
++			}
++			var page struct {
++				Objects []struct {
++					Dialog *remoteDialog `json:"dialog"`
++					Folder *struct {
++						ID string `json:"folder_id"`
++					} `json:"folder"`
++				} `json:"objects"`
++				Token string `json:"continuation_token"`
++			}
++			if json.Unmarshal(raw, &page) != nil || page.Objects == nil {
++				return nil, ErrHistory
++			}
++			for _, o := range page.Objects {
++				if o.Folder != nil && o.Folder.ID != "" && !seenFolders[o.Folder.ID] {
++					if len(folders) >= 32 {
++						return nil, ErrHistory
++					}
++					folders = append(folders, o.Folder.ID)
++					seenFolders[o.Folder.ID] = true
++				}
++				if o.Dialog != nil {
++					d := o.Dialog
++					r := d.ref()
++					if r.ID != "" && !seenIDs[r.ID] && !strings.Contains(strings.ToUpper(d.State), "DELETED") && !strings.Contains(strings.ToUpper(d.State), "HIDDEN") {
++						seenIDs[r.ID] = true
++						out = append(out, r)
++					}
++				}
++			}
++			if page.Token == "" {
++				break
++			}
++			if tokens[page.Token] {
++				return nil, ErrHistory
++			}
++			tokens[page.Token] = true
++			token = page.Token
++		}
++	}
++	return out, nil
++}
++
++// Choose never substitutes a new chat for an unavailable selected chat.
++func Choose(settings Settings, mode string, last *Ref, refs []Ref) (Ref, error) {
++	if err := settings.Validate(); err != nil {
++		return Ref{}, err
++	}
++	switch settings.Mode {
++	case "new":
++		return Ref{}, nil
++	case "station":
++		if last == nil {
++			return Ref{}, nil
++		}
++		for _, r := range refs {
++			if r.ID == last.ID {
++				if r.Mode != mode {
++					return Ref{}, ErrMode
++				}
++				return r, nil
++			}
++		}
++		return Ref{}, ErrMissing
++	case "account":
++		var best Ref
++		for _, r := range refs {
++			if r.Mode == mode && (best.ID == "" || r.Updated > best.Updated) {
++				best = r
++			}
++		}
++		if best.ID == "" {
++			return Ref{}, ErrMissing
++		}
++		return best, nil
++	case "named":
++		var found []Ref
++		for _, r := range refs {
++			if Normalize(r.Title) == Normalize(settings.Title) {
++				found = append(found, r)
++			}
++		}
++		if len(found) == 0 {
++			return Ref{}, ErrMissing
++		}
++		compatible := []Ref{}
++		for _, r := range found {
++			if r.Mode == mode {
++				compatible = append(compatible, r)
++			}
++		}
++		if len(compatible) == 0 {
++			return Ref{}, ErrMode
++		}
++		if len(compatible) > 1 {
++			return Ref{}, ErrAmbiguous
++		}
++		return compatible[0], nil
++	}
++	return Ref{}, ErrMissing
++}
+diff --git a/internal/expertchats/chats_test.go b/internal/expertchats/chats_test.go
+new file mode 100644
+index 0000000..2a082da
+--- /dev/null
++++ b/internal/expertchats/chats_test.go
+@@ -0,0 +1,203 @@
++package expertchats
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"testing"
++)
++
++func TestCommands(t *testing.T) {
++	for _, c := range []struct{ text, mode, title string }{{"Начни новый чат!", "new", ""}, {"Продолжи последний чат", "station", ""}, {"Продолжи последний чат этой колонки", "station", ""}, {"Продолжи последний чат Алисы", "account", ""}, {"Продолжи последний чат аккаунта", "account", ""}, {"Продолжи чат с названием «Мой проект»", "named", "Мой проект"}, {"Открой чат под названием Монтаж", "named", "Монтаж"}} {
++		s, ok := ParseCommand(c.text)
++		if !ok || s.Mode != c.mode || s.Title != c.title {
++			t.Fatalf("command %q: %#v %v", c.text, s, ok)
++		}
++	}
++	if _, ok := ParseCommand("Расскажи, как продолжить последний чат"); ok {
++		t.Fatal("ordinary question intercepted")
++	}
++}
++func TestDefaultIsStation(t *testing.T) {
++	s, err := LoadSettings(filepath.Join(t.TempDir(), "missing"))
++	if err != nil || s.Mode != "station" {
++		t.Fatalf("%#v %v", s, err)
++	}
++}
++func TestBadSettingsDoNotFallBackToNew(t *testing.T) {
++	p := filepath.Join(t.TempDir(), "settings")
++	os.WriteFile(p, []byte(`{"mode":"unknown"}`), 0600)
++	if _, err := LoadSettings(p); err == nil {
++		t.Fatal("invalid settings accepted")
++	}
++	os.WriteFile(p, []byte(`{`), 0600)
++	if _, err := LoadSettings(p); err == nil {
++		t.Fatal("corrupt settings accepted")
++	}
++}
++func TestFourModes(t *testing.T) {
++	refs := []Ref{{ID: "a", Title: "Монтаж", Mode: "expert", Updated: 10}, {ID: "b", Title: "Другой", Mode: "expert", Updated: 30}, {ID: "c", Title: "Задача", Mode: "act", Updated: 50}}
++	last := refs[0]
++	for _, c := range []struct {
++		s          Settings
++		mode, want string
++	}{{Settings{Mode: "new"}, "expert", ""}, {Settings{Mode: "station"}, "expert", "a"}, {Settings{Mode: "account"}, "expert", "b"}, {Settings{Mode: "account"}, "act", "c"}, {Settings{Mode: "named", Title: "монтаж!"}, "expert", "a"}} {
++		r, err := Choose(c.s, c.mode, &last, refs)
++		if err != nil || r.ID != c.want {
++			t.Fatalf("%#v: %#v %v", c.s, r, err)
++		}
++	}
++}
++func TestStationWithoutPreviousCanCreateFirstChat(t *testing.T) {
++	r, err := Choose(Settings{Mode: "station"}, "expert", nil, nil)
++	if err != nil || r.ID != "" {
++		t.Fatal("initial chat rejected")
++	}
++}
++func TestDeletedStationChatNeverCreatesNew(t *testing.T) {
++	_, err := Choose(Settings{Mode: "station"}, "expert", &Ref{ID: "deleted"}, nil)
++	if !errors.Is(err, ErrMissing) {
++		t.Fatal(err)
++	}
++}
++func TestAmbiguousNameNeverGuesses(t *testing.T) {
++	_, err := Choose(Settings{Mode: "named", Title: "Ёлка"}, "expert", nil, []Ref{{ID: "a", Title: "елка", Mode: "expert"}, {ID: "b", Title: "ЁЛКА", Mode: "expert"}})
++	if !errors.Is(err, ErrAmbiguous) {
++		t.Fatal(err)
++	}
++}
++func TestOtherModeIsNotConverted(t *testing.T) {
++	_, err := Choose(Settings{Mode: "named", Title: "Work"}, "expert", nil, []Ref{{ID: "a", Title: "Work", Mode: "act"}})
++	if !errors.Is(err, ErrMode) {
++		t.Fatal(err)
++	}
++}
++func TestAccountWithNoCompatibleChatDoesNotInventOne(t *testing.T) {
++	_, err := Choose(Settings{Mode: "account"}, "act", nil, []Ref{{ID: "a", Mode: "expert"}})
++	if !errors.Is(err, ErrMissing) {
++		t.Fatal(err)
++	}
++}
++func TestStoreSurvivesRestartAndSeparatesAccountSpeakerAndMode(t *testing.T) {
++	p := filepath.Join(t.TempDir(), "state")
++	s := Store{p}
++	for _, r := range []Ref{{ID: "e", Mode: "expert", Updated: 1}, {ID: "a", Mode: "act", Updated: 2}} {
++		if err := s.Remember("account", "speaker", r); err != nil {
++			t.Fatal(err)
++		}
++	}
++	again := Store{p}
++	r, ok, err := again.Last("account", "speaker", "expert")
++	if err != nil || !ok || r.ID != "e" {
++		t.Fatal(r, ok, err)
++	}
++	for _, args := range [][3]string{{"other", "speaker", "expert"}, {"account", "other", "expert"}} {
++		if _, ok, err := again.Last(args[0], args[1], args[2]); err != nil || ok {
++			t.Fatal("scope leak")
++		}
++	}
++}
++func TestCorruptStoreDoesNotCreateNew(t *testing.T) {
++	p := filepath.Join(t.TempDir(), "state")
++	os.WriteFile(p, []byte(`broken`), 0600)
++	if _, _, err := (Store{p}).Last("a", "s", "expert"); !errors.Is(err, ErrState) {
++		t.Fatal(err)
++	}
++}
++func TestStoreConcurrentModes(t *testing.T) {
++	s := Store{filepath.Join(t.TempDir(), "state")}
++	var wg sync.WaitGroup
++	for i := 0; i < 20; i++ {
++		wg.Add(1)
++		go func(i int) {
++			defer wg.Done()
++			if err := s.Remember("a", fmt.Sprint(i), Ref{ID: fmt.Sprint(i), Mode: "expert", Updated: int64(i)}); err != nil {
++				t.Error(err)
++			}
++		}(i)
++	}
++	wg.Wait()
++	for i := 0; i < 20; i++ {
++		if _, ok, err := s.Last("a", fmt.Sprint(i), "expert"); err != nil || !ok {
++			t.Fatal("lost state", i, err)
++		}
++	}
++}
++func TestHistoryPagesAndFolders(t *testing.T) {
++	requests := 0
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		requests++
++		if r.Method != "POST" || r.URL.Path != "/dialog/list" {
++			t.Error("unexpected endpoint")
++		}
++		var body map[string]any
++		json.NewDecoder(r.Body).Decode(&body)
++		if body["folder_id"] == "folder" {
++			fmt.Fprint(w, `{"objects":[{"dialog":{"dialog_id":"project","title":"Project","last_update_ts_ms":"90","alice_2_settings":{"preset":"jeeves_agent_mode"}}}]}`)
++		} else if body["continuation_token"] == "next" {
++			fmt.Fprint(w, `{"objects":[{"dialog":{"dialog_id":"later","title":"Later","last_update_ts_ms":"20","alice_2_settings":{"preset":"agents_RnServiceAliceExpert"}}}]}`)
++		} else {
++			fmt.Fprint(w, `{"objects":[{"folder":{"folder_id":"folder"}},{"dialog":{"dialog_id":"first","title":"First","last_update_ts_ms":"10","alice_2_settings":{"preset":"agents_RnServiceAliceExpert"}}}],"continuation_token":"next"}`)
++		}
++	}))
++	defer server.Close()
++	refs, err := (Client{BaseURL: server.URL}).List(context.Background())
++	if err != nil || len(refs) != 3 || requests != 3 {
++		t.Fatal(refs, requests, err)
++	}
++}
++func TestHistoryRedirectNeverForwardsCredentials(t *testing.T) {
++	targetCalls := 0
++	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { targetCalls++ }))
++	defer target.Close()
++	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 302) }))
++	defer source.Close()
++	_, err := (Client{BaseURL: source.URL}).List(context.Background())
++	if !errors.Is(err, ErrHistory) || targetCalls != 0 {
++		t.Fatal("followed redirect", err)
++	}
++}
++func TestHistoryRejectsBrokenDeniedAndRepeatedTokens(t *testing.T) {
++	for _, fixture := range []string{`{`, `{"objects":[],"continuation_token":"same"}`} {
++		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, fixture) }))
++		_, err := (Client{BaseURL: server.URL}).List(context.Background())
++		server.Close()
++		if err == nil {
++			t.Fatal("bad history accepted")
++		}
++	}
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) }))
++	defer server.Close()
++	if _, err := (Client{BaseURL: server.URL}).List(context.Background()); err == nil {
++		t.Fatal("denied history accepted")
++	}
++}
++func TestHistoryUntrustedOriginAndOversizeFail(t *testing.T) {
++	if _, err := (Client{BaseURL: "https://evil.example"}).List(context.Background()); err == nil {
++		t.Fatal("untrusted origin accepted")
++	}
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, strings.Repeat(" ", (4<<20)+1)) }))
++	defer server.Close()
++	if _, err := (Client{BaseURL: server.URL}).List(context.Background()); err == nil {
++		t.Fatal("oversized response accepted")
++	}
++}
++func TestPrivateFilesRejectSymlink(t *testing.T) {
++	dir := t.TempDir()
++	p := filepath.Join(dir, "real")
++	os.WriteFile(p, []byte(`{"mode":"new"}`), 0600)
++	link := filepath.Join(dir, "link")
++	if os.Symlink(p, link) != nil {
++		t.Skip("symlinks unavailable")
++	}
++	if _, err := LoadSettings(link); err == nil {
++		t.Fatal("symlink accepted")
++	}
 +}

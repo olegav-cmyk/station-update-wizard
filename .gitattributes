@@ -3,3 +3,4 @@
 *.sh text eol=lf
 *.fixed text eol=lf
 S95amneziawg-chatgpt text eol=lf
+*.patch -whitespace

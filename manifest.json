@@ -1,5 +1,5 @@
 {
-  "version": "0.8.11",
+  "version": "0.8.12",
   "date": "2026-12-05",
   "platforms": [
     "yandexmini_2",
@@ -7,8 +7,8 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 459,
-  "ui_status_regression_checks": 220,
+  "tests_passed": 465,
+  "ui_status_regression_checks": 231,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -143,6 +143,19 @@
   "native_ota_user_cancellation": true,
   "native_ota_cancellation_ui_hardware_tested": false,
   "ota_version_entry_required": false,
-  "expert_chat_selection_implemented": false,
-  "expert_chat_history_read_verified": true
+  "expert_chat_selection_implemented": true,
+  "expert_chat_history_read_verified": true,
+  "expert_chat_revision": 1,
+  "expert_chat_default": "station",
+  "expert_chat_modes": [
+    "station",
+    "new",
+    "account",
+    "named"
+  ],
+  "expert_chat_live_context_verified": true,
+  "expert_chat_voice_owner_verified": false,
+  "expert_chat_armv7_hardware_tested": false,
+  "adb_bridge_config_sha256_verification": true,
+  "initial_prepare_primary_button": true
 }

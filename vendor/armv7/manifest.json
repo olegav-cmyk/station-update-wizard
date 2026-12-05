@@ -1,8 +1,8 @@
 {
-  "package_version": "0.2.2-armv7",
+  "package_version": "0.2.3-armv7",
   "base": "Quasar Bridge v0.8.2 plus Expert, Act mode and native voice-session fixes",
   "architecture": "linux-armv7",
-  "binary_sha256": "5f32f84ba77d2b89a7b0b012dde3d54af05c4784c23c04ca3ddc2c30e608e0e7",
+  "binary_sha256": "2a110080aee408fe331fadc202aa0c4e96ab321cbcbd7bced683a4ebcd0da846",
   "supported_firmware": [
     "0.369.1.46.4778262943.20261013.299",
     "0.369.1.46.4793639783.20261020.295",
@@ -11,7 +11,7 @@
     "0.377.1.17.4889504775.20261125.307",
     "0.377.1.17.4889499671.20261125.303"
   ],
-  "modified": "2026-12-04",
+  "modified": "2026-12-05",
   "build": {
     "go": "go version go1.27.4 windows/amd64",
     "GOOS": "linux",
@@ -24,22 +24,31 @@
     "GOARM": "7"
   },
   "upstream_commit": "8bec6a441b264c4638c704ced94b0f78856b221d",
-  "install_archive_sha256": "49e2cca5857d9d43b8300c38d37e06037a75a1759617f6617248512477cf28aa",
-  "integration": "Station Wizard 0.6.0; Expert/Act, ChatGPT, DeepSeek and Gemini",
+  "install_archive_sha256": "daf788be70180a83e71e669fad1838651db34016c6ef51e2b8c3863be9169f4e",
+  "integration": "Station Wizard 0.8.12; Expert/Act persistent chats, ChatGPT, DeepSeek, Gemini",
   "act_support_revision": 1,
-  "corresponding_source_sha256": "74a42e2b36180261cb7fd9a4f91ee4ae914a62abf05410a317ec7c717a4b44bc",
+  "corresponding_source_sha256": "001938aacc77f3c50f8f173c05a5f03e58cbdcb581685f8e20160708bbfcc7b6",
   "automatic_bridge_retirement": true,
   "bridge_version": "0.8.2",
   "api_providers_revision": 1,
-  "patch_sha256": "c43d1c9af03a337778a245884411b84df61fad50f7fe23b211e9d9a04a97d507",
+  "patch_sha256": "08320c59b240e5ab3f46111f99d1c5fefdc7ae5fe00c6076747c7fa6ee231c08",
   "binary": "quasar-bridge-armv7",
   "archive": "bridge-armv7.tar.gz",
   "source_archive": "../expert/corresponding-source.zip",
   "hardware_tested": false,
   "host_fixture_tests_passed": false,
   "test_fixture": "provider-tests-armv7.gz",
-  "test_fixture_sha256": "3976f389962c35625350c2dcc192972b392fb5865f0594d3af086afd6729f94a",
-  "test_binary_sha256": "7bbbcc2babaf524bb150cfa8971c854782e7a8e2efce4172a8808321f2d7f181",
-  "test_binary_bytes": 40063790,
-  "test_fixture_compiled": true
+  "test_fixture_sha256": "4c666c5b74cfe4adf7767534068b5f5d8d7b23b7af127249e0a19f7a0bdc35f3",
+  "test_binary_sha256": "1e50f60eb6a2b3e5f596ef23437610fd383186e11ae4e93b82d7de7cc10e7a78",
+  "test_binary_bytes": 40382429,
+  "test_fixture_compiled": true,
+  "expert_chat_revision": 1,
+  "expert_chat_modes": [
+    "station",
+    "new",
+    "account",
+    "named"
+  ],
+  "expert_chat_default": "station",
+  "expert_chat_live_context_verified": false
 }
