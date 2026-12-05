@@ -4,7 +4,7 @@ from pathlib import Path
 import paramiko
 from Crypto.PublicKey import RSA
 from core import ADB,Q,WizardError,require,save,sha,validate_host,disable_launch,verify_package
-from root_health import assess,process_alive,reachable,HELPER_REVISION
+from root_health import assess,process_alive,reachable,HELPER_REVISION,readiness_message
 from windows_ics import lease_status,launcher_failure
 
 PACKAGE=Path(__file__).resolve().parent;ASSETS=PACKAGE/'vendor/root';CATALOG=json.loads((ASSETS/'manifest.json').read_text(encoding='utf-8'))
@@ -101,17 +101,25 @@ class RootManager:
         ps=PACKAGE/'start-root.ps1';args=['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(ps),'-Python',sys.executable,'-Session',str(Path(s['directory'])/'session.json')]
         if stop_ics:args.append('-StopICS')
         r=subprocess.run(args,capture_output=True,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW);require(r.returncode==0,'Root-стенд не запущен. Проверьте запрос UAC и свободные порты 53/80/443.')
-        for _ in range(120):
+        self.wait_ready(host)
+        s.update(phase='running',message='Стенд в режиме наблюдения. Выполните модельный сброс и настройте Wi-Fi в «Доме с Алисой». Прошивка пока не разрешена.')
+        save(Path(s['directory'])/'session.json',s)
+    def wait_ready(self,host,attempts=120):
+        s=self.sessions[host];folder=Path(s['directory']);wants_dhcp=bool(s.get('target_dhcp'));live={}
+        for _ in range(attempts):
             failure=launcher_failure(folder);require(not failure,failure)
             state=Path(s['directory'])/'observed.json'
             if state.exists():
                 observed=json.loads(state.read_text(encoding='utf-8'))
                 require(not observed.get('error_type'),observed.get('message') or 'Root-стенд остановился: '+str(observed.get('error_type')))
-                if observed.get('listening'):break
+                if observed.get('listening'):s['phase']='running'
+                live=self.public().get(host,{})
+                if live.get('listening') and live.get('helper_current') and (not wants_dhcp or live.get('dhcp_ready')):return
+                if live.get('process_dead'):raise WizardError(readiness_message(live,wants_dhcp))
             time.sleep(.5)
-        else:raise WizardError('Не подтверждён запуск Root-стенда. Проверьте UAC и порты 53/80/443.')
-        s.update(phase='running',message='Стенд в режиме наблюдения. Выполните модельный сброс и настройте Wi-Fi в «Доме с Алисой». Прошивка пока не разрешена.')
-        save(Path(s['directory'])/'session.json',s)
+        save(folder/'readiness.PRIVATE.json',{'expected_dhcp':wants_dhcp,'live':live})
+        save(folder/'session.json',s)
+        raise WizardError(readiness_message(live,wants_dhcp))
     def restore_ics(self,host):
         s=self.sessions[host];lease=lease_status(s['directory'])
         require(lease.get('restore_required'),'Нет временно остановленной мастером ICS.')

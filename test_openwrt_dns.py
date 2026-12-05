@@ -121,7 +121,7 @@ class ManagerTests(unittest.TestCase):
         def launch(*args,**kwargs):
             self.assertFalse((folder/'stop.request').exists());self.assertEqual(json.loads((folder/'session.json').read_text())['approved_factory'],'')
             (folder/'observed.json').write_text('{"listening":true}');return SimpleNamespace(returncode=0)
-        with patch('rooting.sha',return_value=rooting.CATALOG['models']['yandexmini_2']['sha256']),patch('rooting.subprocess.run',side_effect=launch):m.start(HOST)
+        with patch('rooting.sha',return_value=rooting.CATALOG['models']['yandexmini_2']['sha256']),patch('rooting.subprocess.run',side_effect=launch),patch.object(m,'wait_ready'):m.start(HOST)
         self.assertEqual(m.sessions[HOST]['phase'],'running');self.assertEqual(m.sessions[HOST]['approved_factory'],'')
     def test_restart_rejects_modified_image(self):
         import rooting

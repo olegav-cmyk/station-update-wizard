@@ -145,6 +145,14 @@ class XiaomiTransactionTests(unittest.TestCase):
         self.manager.consent.add(HOST);self.live['dhcp_ready']=False
         with self.assertRaises(WizardError):self.manager.apply(HOST)
         self.client.api.assert_not_called()
+    def test_dns_failure_is_explained_instead_of_blaming_udp67(self):
+        self.manager.consent.add(HOST);self.live.update(listening=False,message='На ПК не отвечает DNS UDP 53')
+        with self.assertRaisesRegex(WizardError,'DNS UDP 53'):self.manager.apply(HOST)
+        self.client.api.assert_not_called()
+    def test_old_helper_is_identified_before_any_router_write(self):
+        self.manager.consent.add(HOST);self.live['helper_current']=False
+        with self.assertRaisesRegex(WizardError,'версия локального сервера устарела'):self.manager.apply(HOST)
+        self.client.api.assert_not_called()
     def test_disable_is_backed_up_and_enabled_only_after_confirmation(self):
         self.manager.consent.add(HOST);self.client.dhcp.side_effect=[self.before,{**self.before,'ignore':'1'}]
         def write(*args):

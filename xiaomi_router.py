@@ -4,7 +4,7 @@ from pathlib import Path
 from core import require,save,validate_host,WizardError
 from configuration import unprotect
 from wifi_pairing import mac
-from root_health import process_alive,HELPER_REVISION
+from root_health import process_alive,HELPER_REVISION,readiness_message
 
 ACTIVE=['applying','configured','restore_required']
 def pc_address_stable(address):
@@ -120,7 +120,7 @@ class XiaomiDNS:
     def apply(self,host):
         require(host in self.consent,'Подтвердите временное отключение DHCP роутера в шаге 1.')
         self.consent.discard(host);self.check(host);s=self.sessions[host];root=self.app.rooting.sessions[host];live=self.app.rooting.public().get(host,{})
-        require(live.get('listening') and live.get('dhcp_ready') and live.get('helper_current'),'Временный DHCP-сервер ПК не подтвердил готовность. Роутер не изменён.')
+        require(live.get('listening') and live.get('dhcp_ready') and live.get('helper_current'),readiness_message(live,True))
         client=self.connect();require(client.identity==s['identity'] and client.dhcp()==s['before'],'роутер изменился перед применением.')
         s.update(status='applying',message='Отключаем DHCP роутера на время настройки выбранной станции.');self.persist()
         try:

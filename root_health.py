@@ -1,7 +1,7 @@
 """Live process and socket checks; an old observed.json is never readiness proof."""
 import os,socket,time
 
-HELPER_REVISION=6
+HELPER_REVISION=7
 
 def process_alive(pid,observed_mtime=None):
     if not isinstance(pid,int) or pid<=0:return False
@@ -44,11 +44,25 @@ def dns_reachable(host):
         return len(reply)>12 and reply[:2]==identifier and reply[3]&15==0 and socket.inet_aton(host) in reply[12:]
     except OSError:return False
 
+def service_checks(lan_ip):
+    tcp={str(p):reachable(lan_ip,p) for p in [80,443]};dns=dns_reachable(lan_ip)
+    missing=[('TCP '+p) for p,ready in tcp.items() if not ready]+([] if dns else ['DNS UDP 53'])
+    if missing:return {'listening':False,'tcp_ready':tcp,'dns_ready':dns,'message':'На адресе ПК '+lan_ip+' не отвечает '+', '.join(missing)+'. Проверьте сетевой интерфейс, брандмауэр и журнал запуска.'}
+    return {'listening':True,'tcp_ready':tcp,'dns_ready':True}
+
 def assess(observed,lan_ip,mtime,now=None):
     if not observed.get('listening'):return {'listening':False}
     alive=process_alive(observed.get('pid'),mtime)
     if alive is False:return {'listening':False,'process_dead':True,'message':'Процесс Root-стенда завершился. DNS всё ещё может указывать на ПК. Перезапустите наблюдение или верните прежний DNS.'}
     if alive is None:return {'listening':False,'message':'Не удалось проверить процесс Root-стенда. Готовность не подтверждена.'}
     if observed.get('heartbeat') and (time.time() if now is None else now)-observed['heartbeat']>20:return {'listening':False,'message':'Root-стенд перестал обновлять состояние. Перезапустите наблюдение.'}
-    if not all(reachable(lan_ip,p) for p in [80,443]) or not dns_reachable(lan_ip):return {'listening':False,'message':'DNS/порты Root-стенда недоступны. Перезапустите наблюдение или верните прежний DNS.'}
-    return {'listening':True}
+    return service_checks(lan_ip)
+
+def readiness_message(live,dhcp=False):
+    missing=[]
+    if live.get('helper_current') is False:missing.append('версия локального сервера устарела — остановите подготовку и запустите её из нового комплекта')
+    elif not live.get('helper_current'):missing.append('версия локального сервера ещё не подтверждена')
+    if dhcp and not live.get('dhcp_ready'):
+        missing.append('DHCP UDP 67 не запущен'+(' (сервер запущен без конфигурации DHCP)' if live.get('dhcp_requested') is False else ''))
+    if not live.get('listening'):missing.append(live.get('message') or 'DNS/HTTP сервера ещё не готовы')
+    return 'Локальный сервер не подтвердил готовность: '+'; '.join(missing or ['проверьте состояние сервера'])+'. Роутер не изменён.'

@@ -7,6 +7,35 @@ from rooting import RootManager
 from core import WizardError
 
 class HealthTests(unittest.TestCase):
+    def ready_manager(self,tmp,states):
+        m=object.__new__(RootManager);m.sessions={'host':{'directory':tmp,'phase':'prepared','target_dhcp':{'pc':'192.168.1.10'}}};m.public=Mock(side_effect=[{'host':s} for s in states]);(Path(tmp)/'observed.json').write_text('{"listening":true,"helper_revision":7}');return m
+    def test_waits_for_dns_even_when_http_and_dhcp_already_started(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first={'listening':False,'dhcp_ready':True,'helper_current':True,'message':'DNS UDP 53 ещё запускается'};second={**first,'listening':True};m=self.ready_manager(tmp,[first,second])
+            with patch('rooting.time.sleep') as sleep:m.wait_ready('host',attempts=2)
+            self.assertEqual(m.public.call_count,2);sleep.assert_called_once_with(.5)
+    def test_waits_for_dhcp_not_only_http(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first={'listening':True,'dhcp_ready':False,'helper_current':True};m=self.ready_manager(tmp,[first,{**first,'dhcp_ready':True}])
+            with patch('rooting.time.sleep'):m.wait_ready('host',attempts=2)
+            self.assertEqual(m.public.call_count,2)
+    def test_dns_timeout_explains_actual_component_and_saves_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m=self.ready_manager(tmp,[{'listening':False,'dhcp_ready':True,'helper_current':True,'message':'На ПК не отвечает DNS UDP 53'}])
+            with patch('rooting.time.sleep'),self.assertRaisesRegex(WizardError,'DNS UDP 53'):m.wait_ready('host',attempts=1)
+            self.assertTrue(json.loads((Path(tmp)/'readiness.PRIVATE.json').read_text())['expected_dhcp']);self.assertEqual(m.sessions['host']['phase'],'running')
+    def test_missing_dhcp_reports_udp67_and_no_router_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m=self.ready_manager(tmp,[{'listening':True,'dhcp_ready':False,'dhcp_requested':False,'helper_current':True}])
+            with patch('rooting.time.sleep'),self.assertRaisesRegex(WizardError,'DHCP UDP 67.*без конфигурации DHCP'):m.wait_ready('host',attempts=1)
+    def test_worker_failure_is_not_hidden_by_generic_dhcp_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m=self.ready_manager(tmp,[]);(Path(tmp)/'observed.json').write_text('{"error_type":"OSError","message":"UDP 67; WinError 10048"}')
+            with self.assertRaisesRegex(WizardError,'WinError 10048'):m.wait_ready('host',attempts=1)
+            m.public.assert_not_called()
+    def test_health_reports_individual_tcp_and_dns_checks(self):
+        with patch.object(h,'reachable',side_effect=[True,False]),patch.object(h,'dns_reachable',return_value=False):r=h.service_checks('192.168.1.10')
+        self.assertEqual(r['tcp_ready'],{'80':True,'443':False});self.assertFalse(r['dns_ready']);self.assertIn('TCP 443',r['message']);self.assertIn('DNS UDP 53',r['message'])
     def test_restart_preserves_existing_ics_grant_and_waits_for_return(self):
         with tempfile.TemporaryDirectory() as tmp:
             m=object.__new__(RootManager);m.sessions={'host':{'directory':tmp,'phase':'running','approved_factory':''}};m.public=lambda:{'host':{'pid':123,'streaming':False}};m.start=Mock()
@@ -57,7 +86,7 @@ class HealthTests(unittest.TestCase):
     def test_heartbeat_is_not_a_changing_ui_field(self):
         with tempfile.TemporaryDirectory() as tmp:
             m=object.__new__(RootManager);m.sessions={'192.168.1.20':{'directory':tmp,'lan_ip':'192.168.1.10','phase':'running'}}
-            (Path(tmp)/'observed.json').write_text('{"listening":true,"pid":123,"heartbeat":100,"helper_revision":6}')
+            (Path(tmp)/'observed.json').write_text('{"listening":true,"pid":123,"heartbeat":100,"helper_revision":7}')
             with patch('rooting.assess',return_value={'listening':True}),patch('rooting.reachable',return_value=False):result=m.public()['192.168.1.20']
             self.assertNotIn('heartbeat',result);self.assertTrue(result['helper_current']);self.assertFalse(result['adb_available'])
 

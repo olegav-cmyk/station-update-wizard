@@ -51,7 +51,7 @@ class IcsTests(unittest.TestCase):
                 root,model=self.make_root(tmp)
                 def launched(*args,**kwargs):
                     (Path(tmp)/'observed.json').write_text('{"listening":true}');return SimpleNamespace(returncode=0)
-                with patch('rooting.sha',return_value=model['sha256']),patch('rooting.subprocess.run',side_effect=launched) as run:
+                with patch('rooting.sha',return_value=model['sha256']),patch('rooting.subprocess.run',side_effect=launched) as run,patch.object(root,'wait_ready'):
                     root.start('host',stop_ics=consent)
                 self.assertEqual('-StopICS' in run.call_args.args[0],consent)
     def test_string_consent_is_rejected(self):

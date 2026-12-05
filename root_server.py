@@ -3,7 +3,7 @@ import argparse,importlib.util,json,os,re,socket,subprocess,sys,threading,time,u
 from pathlib import Path
 from core import save,require,sha,validate_host
 from rooting import CATALOG,ASSETS
-from root_health import HELPER_REVISION
+from root_health import HELPER_REVISION,service_checks
 from root_diagnostics import record_failure
 
 def request_policy(session,client,path):
@@ -35,7 +35,7 @@ def check_ports(publish,dhcp=False):
 def run(path):
     path=Path(path);session=json.loads(path.read_text(encoding='utf-8'));validate_host(session['station_ip']);validate_host(session['lan_ip']);from model_adapters import MODELS as EXPERIMENTAL
     require(session['platform'] in (EXPERIMENTAL if session.get('mode')=='adb-only' else CATALOG['models']),'Неизвестная модель Root.')
-    kit=Path(session['kit']);root=path.parent;lock=threading.RLock();state={'factory':'','streaming':False,'listening':False,'message':'Запуск стенда','helper_revision':HELPER_REVISION,'heartbeat':time.time()}
+    kit=Path(session['kit']);root=path.parent;lock=threading.RLock();state={'factory':'','streaming':False,'listening':False,'message':'Запуск стенда','helper_revision':HELPER_REVISION,'dhcp_requested':bool(session.get('target_dhcp')),'heartbeat':time.time()}
     def publish(**data):
         with lock:state.update(data);save(root/'observed.json',state)
     publish(startup_stage='загрузка проверенных файлов сервера')
@@ -93,14 +93,17 @@ def run(path):
         try:start_dhcp(path,publish)
         except Exception:firewall(delete=True);raise
     def check_ready():
+        checks={}
         for _ in range(60):
             if state.get('error_type'):return
-            try:
-                with socket.create_connection((session['lan_ip'],80),timeout=.3):pass
-                with socket.create_connection((session['lan_ip'],443),timeout=.3):pass
-                publish(listening=True,message='Стенд готов. Запись до подтверждения запрещена.');return
-            except OSError:time.sleep(.2)
-        publish(listening=False,error_type='ListenerTimeout',message='Не подтверждены слушающие порты.');(root/'stop.request').touch()
+            checks=service_checks(session['lan_ip'])
+            if checks['listening'] and (not session.get('target_dhcp') or state.get('dhcp_ready')):
+                publish(**checks,message='Стенд готов. Запись до подтверждения запрещена.');return
+            publish(**{**checks,'listening':False})
+            time.sleep(.2)
+        port=53 if not checks.get('dns_ready') else next((int(p) for p,ok in checks.get('tcp_ready',{}).items() if not ok),67)
+        details=record_failure(path,TimeoutError('Local readiness: '+str(checks)),{'startup_stage':'проверка DNS/HTTP/DHCP на LAN-адресе ПК','startup_port':port,'startup_protocol':'UDP' if port in [53,67] else 'TCP'})
+        publish(**details);(root/'stop.request').touch()
     threading.Thread(target=check_ready,daemon=True).start()
     def stop_loop():
         while True:
