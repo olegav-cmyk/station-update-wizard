@@ -1,5 +1,5 @@
 {
-  "version": "0.8.14",
+  "version": "0.8.15",
   "date": "2026-12-05",
   "platforms": [
     "yandexmini_2",
@@ -7,7 +7,7 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 481,
+  "tests_passed": 485,
   "ui_status_regression_checks": 231,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
@@ -167,5 +167,7 @@
   ],
   "bridge_local_package_revision_checked": true,
   "root_shutdown_preserves_first_failure": true,
-  "smartphone_hotspot_implemented": false
+  "smartphone_hotspot_implemented": false,
+  "bootstrap_environment_health_checked": true,
+  "bootstrap_missing_base_auto_repair": true
 }

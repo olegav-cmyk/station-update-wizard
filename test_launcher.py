@@ -1,4 +1,4 @@
-import importlib.util,io,unittest,json,tempfile
+import importlib.util,io,unittest,json,tempfile,os,shutil,subprocess,sys
 from pathlib import Path
 from unittest.mock import patch,Mock
 import bootstrap
@@ -27,6 +27,40 @@ class LauncherTests(unittest.TestCase):
             p=Path(t)/'StationUpdateWizard';p.mkdir();(p/'instance.json').write_text(json.dumps({'url':'http://127.0.0.1:18976/?token=fixture'}))
             response=Mock();response.read.return_value=b'<meta content="Station Wizard">';response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=False)
             state=Mock();state.read.return_value=b'{}';state.__enter__=Mock(return_value=state);state.__exit__=Mock(return_value=False)
-            with patch.dict('bootstrap.os.environ',{'LOCALAPPDATA':t}),patch('bootstrap.urllib.request.urlopen',side_effect=[response,state]),patch('bootstrap.subprocess.run') as spawn,patch('bootstrap.venv.EnvBuilder'),patch('lifecycle.restart_existing') as restart,patch('sys.stdout',new_callable=io.StringIO):
+            with patch.dict('bootstrap.os.environ',{'LOCALAPPDATA':t}),patch('bootstrap.urllib.request.urlopen',side_effect=[response,state]),patch('bootstrap.subprocess.run') as spawn,patch('bootstrap.ensure_environment',return_value=p/'venv/Scripts/python.exe'),patch('lifecycle.restart_existing') as restart,patch('sys.stdout',new_callable=io.StringIO):
                 bootstrap.main();restart.assert_called_once();self.assertEqual(spawn.call_count,2)
+
+class EnvironmentRepairTests(unittest.TestCase):
+    @unittest.skipUnless(os.name=='nt','Windows venv redirector exit103')
+    def test_real_missing_base_python_103_is_repaired_without_touching_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);folder=root/'venv';scripts=folder/'Scripts';scripts.mkdir(parents=True)
+            launcher=Path(sys.executable)
+            if sys.prefix==sys.base_prefix:
+                candidates=[Path(sys.base_prefix)/'Lib/venv/scripts/nt'/name for name in ['venvlauncher.exe','python.exe']]
+                launcher=next(path for path in candidates if path.is_file())
+            shutil.copy2(launcher,scripts/'python.exe')
+            (folder/'pyvenv.cfg').write_text('home = '+str(root/'missing-Python314')+'\nversion = 3.14.10\n',encoding='utf-8')
+            (folder/'marker').write_text('old environment');settings=root/'config.json';settings.write_text('fixture-private-settings')
+            before=subprocess.run([str(scripts/'python.exe'),'-I','-c','print(42)'],capture_output=True,timeout=10)
+            self.assertEqual(before.returncode,103)
+            with patch('sys.stdout',new_callable=io.StringIO):python=bootstrap.ensure_environment(root)
+            self.assertTrue(bootstrap.environment_probe(python)['ok'])
+            self.assertEqual(subprocess.run([str(python),'-m','pip','--version'],capture_output=True,timeout=10).returncode,0)
+            report=json.loads((root/'bootstrap-environment.PRIVATE.json').read_text(encoding='utf-8'));self.assertTrue(report['rebuilt']);self.assertEqual(report['checks'][0]['returncode'],103)
+            self.assertEqual((Path(report['previous_environment'])/'marker').read_text(),'old environment');self.assertEqual(settings.read_text(),'fixture-private-settings')
+    def test_healthy_environment_is_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);python=root/'venv'/('Scripts/python.exe' if os.name=='nt' else 'bin/python');python.parent.mkdir(parents=True);python.write_bytes(b'fixture')
+            with patch('bootstrap.environment_probe',return_value={'ok':True,'returncode':0}),patch('bootstrap.venv.EnvBuilder') as builder:
+                self.assertEqual(bootstrap.ensure_environment(root),python);builder.assert_not_called()
+            self.assertEqual(list(root.glob('venv-broken-*')),[])
+    def test_failed_new_environment_stops_before_dependency_installation(self):
+        with tempfile.TemporaryDirectory() as tmp,patch('bootstrap.venv.EnvBuilder'),patch('bootstrap.environment_probe',return_value={'ok':False,'returncode':103}),patch('sys.stdout',new_callable=io.StringIO):
+            with self.assertRaisesRegex(RuntimeError,'pip'):bootstrap.ensure_environment(Path(tmp))
+            self.assertEqual(json.loads((Path(tmp)/'bootstrap-environment.PRIVATE.json').read_text(encoding='utf-8'))['checks'][0]['returncode'],103)
+    def test_environment_from_wrong_directory_is_not_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python=Path(tmp)/'venv/Scripts/python.exe';response=Mock(returncode=0,stdout=json.dumps({'version':[3,14,10],'prefix':str(Path(tmp)/'other'),'base_prefix':str(Path(tmp)/'base')}),stderr='')
+            with patch('bootstrap.subprocess.run',return_value=response):self.assertFalse(bootstrap.environment_probe(python)['ok'])
 if __name__=='__main__':unittest.main()
