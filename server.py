@@ -72,10 +72,19 @@ class Application:
             for h,v in list(self.coordinator.devices.items()):devices.setdefault(h,{}).update(v)
             for h,d in devices.items():
                 d.setdefault('thumbnail',thumbnail(d));d.setdefault('suggested_profile',self.configuration.suggest(h,d.get('name','')))
-            snapshot=copy.deepcopy({'version':'0.8.10','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'initial_setup':self.initial_setup.public(),'experimental':self.experimental.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'wifi_account':self.wifi.account.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
+            snapshot=copy.deepcopy({'version':'0.8.11','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'initial_setup':self.initial_setup.public(),'experimental':self.experimental.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'wifi_account':self.wifi.account.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
             from lifecycle import shutdown_status
             snapshot['close']=shutdown_status(snapshot);return snapshot
     def start(self,body):
+        if body.get('action')=='cancel-native':
+            with self.mutex:
+                job=self.coordinator.jobs.get(body.get('job'),{})
+                require(job.get('method')=='native-ota' and job.get('phase') in ['installing','waiting','interrupted','error'],'Нет загрузки штатного OTA, которую можно остановить.')
+                if self.busy:
+                    require(self.operation in ['update-station','native-install','resume'] and self.operation_host==job['host'] and job['phase'] in ['installing','waiting'],'Дождитесь окончания другой операции.')
+                    require(not any(j['id']!=job['id'] and j.get('host')==job['host'] and j.get('phase') in ['installing','waiting','recovering'] for j in self.coordinator.jobs.values()),'Несколько незавершённых заданий: дождитесь окончания текущего.')
+                    job['cancel_requested']=True;save(self.coordinator.jobdir(job)/'job.json',job)
+                    self.event('stage',{'host':job['host'],'message':'Запрошена остановка загрузки OTA. Применение прошивки прерываться не будет.'});return
         if body.get('action')=='renew-wifi-login':
             with self.mutex:
                 require(self.busy and self.operation=='wifi-login','Вход уже завершён. Нажмите «Получить новый код» ещё раз.')
@@ -103,7 +112,7 @@ class Application:
         from inventory import refresh
         return refresh(self,list(dict.fromkeys(hosts)))
     def work(self,b):
-        c=self.coordinator;action=b['action'];host=b.get('host','');keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','experimental-ssh','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','bridge-build','bridge-build-install']
+        c=self.coordinator;action=b['action'];host=b.get('host','');keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','cancel-native','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','experimental-ssh','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','bridge-build','bridge-build-install']
         if keep_awake:
             import ctypes
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
@@ -151,6 +160,7 @@ class Application:
                 self.event('preflight',{'host':host,'message':'Проверка SSH и резервного Root ADB без запуска прошивки…'})
                 c.check_adb(host,self.settings['adb']);self.refresh([host]);self.notice='SSH, Root ADB и идентификатор станции подтверждены. Прошивка не запускалась.'
             elif action=='update-station':
+                c.assert_update_idle(host)
                 self.event('stage',{'host':host,'message':'Проверка текущей и предлагаемой версии прошивки…'})
                 park=b.get('park_bridge',False);require(isinstance(park,bool),'Неверная настройка переноса Bridge.')
                 target=b.get('confirmation','');info=c.check_update(host);require(info.get('update',{}).get('hasUpdate') and target==info['update']['version'],'Предложение изменилось. Проверьте новую версию в карточке.')
@@ -159,8 +169,14 @@ class Application:
                 method=c.install_native if b.get('method','native')=='native' else c.install
                 if park:method(job['id'],target,park_bridge=True)
                 else:method(job['id'],target)
-                self.refresh([host]);self.notice='Обновление и восстановление завершены. OTA выключено.'
-            elif action=='native-install':c.install_native(b['job'],b.get('confirmation',''));self.refresh([c.jobs[b['job']]['host']]);self.notice='Штатное OTA завершено.'
+                self.refresh([host]);self.notice=job['message'] if job.get('phase')!='complete' else 'Обновление и восстановление завершены. OTA выключено.'
+            elif action=='cancel-native':
+                from native_ota import cancel
+                job=c.jobs[b['job']]
+                require(cancel(c,b['job']),'Остановить OTA до применения нельзя. Используйте «Продолжить восстановление»; новая прошивка не запускается.')
+                self.refresh([job['host']]);self.notice=job['message']
+            elif action=='native-install':
+                c.install_native(b['job'],b.get('confirmation',''));job=c.jobs[b['job']];self.refresh([job['host']]);self.notice=job['message'] if job.get('phase')!='complete' else 'Штатное OTA завершено.'
             elif action=='install':c.install(b['job'],b.get('confirmation',''));self.refresh([c.jobs[b['job']]['host']]);self.notice='Установка завершена.'
             elif action=='return-bridge':
                 from bridge_parking import pending,return_before_apply
@@ -168,7 +184,8 @@ class Application:
                 job=c.jobs[b['job']];require(pending(job) and job['phase'] in ['prepared','upload_failed','native_failed','interrupted','error'],'Используйте продолжение штатного восстановления.')
                 return_before_apply(c,job,remove_upload=job.get('method')=='pc-file')
                 c.record(job,'upload_failed' if job.get('method')=='pc-file' else 'native_failed','Bridge возвращён с ПК и проверен. Новая прошивка не применена.');self.refresh([job['host']]);self.notice='Bridge возвращён и проверен.'
-            elif action=='resume':c.resume(b['job']);self.refresh([c.jobs[b['job']]['host']]);self.notice='Восстановление завершено.'
+            elif action=='resume':
+                c.resume(b['job']);job=c.jobs[b['job']];self.refresh([job['host']]);self.notice=job['message'] if job.get('phase')!='complete' else 'Восстановление завершено.'
             elif action=='install-chatgpt':
                 chat=self.settings['chatgpt'];self.providers.chatgpt(host,b.get('model') or chat['model'],b.get('reasoning') or chat['reasoning']);self.refresh([host]);self.notice='ChatGPT установлен и проверен.'
             elif action=='configure-chatgpt':self.providers.configure(host,b['model'],b['reasoning']);self.refresh([host]);self.notice='Модель и ожидание ChatGPT сохранены.'
@@ -316,7 +333,7 @@ def handler(app):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=18976);parser.add_argument('--private',type=Path,default=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'StationUpdateWizard');parser.add_argument('--no-browser',action='store_true');parser.add_argument('--config',type=Path);args=parser.parse_args()
     app=Application(args.private,args.config);server=http.server.ThreadingHTTPServer(('127.0.0.1',args.port),handler(app));url=f'http://127.0.0.1:{server.server_port}/?token={app.token}'
-    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.8.10'})
+    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.8.11'})
     print('Мастер обновления Яндекс Станций\n'+url+'\nВо время прошивки не выключайте компьютер и колонки. Закрытие вкладки не останавливает сервер.',flush=True)
     if not any(j['phase'] in ['installing','waiting','recovering','interrupted','verify_failed'] for j in app.coordinator.jobs.values()):app.start({'action':'discover'})
     if not args.no_browser:

@@ -186,4 +186,12 @@ run("state.close={allowed:true,reason:''};renderCloseControl()");assert.equal(do
 await run('closeWizard()');assert.equal(closeCalls,1);assert.equal(run('wizardStopped'),true);assert.equal(document.getElementById('close-wizard').disabled,true);
 assert.match(document.getElementById('status').textContent,/Мастер остановлен/);assert.doesNotMatch(document.getElementById('status').textContent,/Нет связи/);
 await run('poll()');await run("action('discover')");assert.equal(closeCalls,1);
+const cancelBox=new Node('div');context.cancelBox=cancelBox;
+run("state={busy:false,jobs:[]};renderFirmwareJobs(cancelBox,[{id:'old',host:'192.168.1.20',method:'native-ota',phase:'waiting'}])");assert.match(cancelBox.text,/Остановить загрузку OTA/);assert.equal(cancelBox.children[0].children[2].disabled,false);
+run("cancelBox.replaceChildren();state={busy:true,operation:'update-station',operation_host:'192.168.1.20'};renderFirmwareJobs(cancelBox,[{id:'old',host:'192.168.1.20',method:'native-ota',phase:'waiting'}])");assert.equal(cancelBox.children[0].children[1].disabled,true);assert.equal(cancelBox.children[0].children[2].disabled,false);
+run("cancelBox.replaceChildren();state.operation_host='192.168.1.21';renderFirmwareJobs(cancelBox,[{id:'old',host:'192.168.1.20',method:'native-ota',phase:'waiting'}])");assert.equal(cancelBox.children[0].children[2].disabled,true);
+run("cancelBox.replaceChildren();state.busy=false;renderFirmwareJobs(cancelBox,[{id:'old',host:'192.168.1.20',method:'native-ota',phase:'recovering'}])");assert.doesNotMatch(cancelBox.text,/Остановить загрузку OTA/);
+run("cancelBox.replaceChildren();renderFirmwareJobs(cancelBox,[{id:'old',host:'192.168.1.20',method:'native-ota',phase:'waiting',cancel_requested:true}])");assert.match(cancelBox.text,/Остановка запрошена/);assert.equal(cancelBox.children[0].children[2].disabled,true);
+run("state.jobs=[{host:'192.168.1.20',phase:'waiting'}]");assert.equal(run("firmwareBlocked('192.168.1.20')"),true);run("state.jobs[0].phase='cancelled'");assert.equal(run("firmwareBlocked('192.168.1.20')"),false);
+run("openUpdate({host:'192.168.1.20',firmware:'old',update:{version:'new'}});selectedHost='another'");assert.equal(run('firmwareUpdateRequest().host'),'192.168.1.20');assert.equal(run('firmwareUpdateRequest().confirmation'),'new');assert.doesNotMatch(fs.readFileSync(__dirname+'/web/index.html','utf8'),/id="confirm-version"/);
 console.log(uiChecks+' UI assertions passed')})().catch(error=>{console.error(error);process.exitCode=1});

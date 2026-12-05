@@ -394,9 +394,11 @@ class Coordinator:
                 d.run(command);entry['removed']=True;save(folder/'manifest.json',manifest)
             d.run('sync');manifest['after_free_bytes']=free_bytes(d);save(folder/'manifest.json',manifest)
         result=self.storage(host);result['archive_directory']=str(folder);return result
-    def snapshot(self,host,adb_path):
+    def assert_update_idle(self,host):
         require(not any(j.get('host')==host and j.get('bridge_parking',{}).get('state') in ['parking','parked','restoring','returned'] for j in self.jobs.values()),'Сначала верните временно перенесённый Bridge из существующего задания.')
         require(not any(j.get('host')==host and j.get('phase') in ['installing','waiting','recovering','interrupted','verify_failed','error'] for j in self.jobs.values()),'Сначала завершите текущее обновление или восстановление этой колонки.')
+    def snapshot(self,host,adb_path):
+        self.assert_update_idle(host)
         info=self.inspect(host);offer=self.offer(host);p=self.profiles[host];folder=self.root/'jobs'/uuid.uuid4().hex;folder.mkdir(parents=True)
         job={'id':folder.name,'host':host,'device_id':info['device_id'],'platform':info['platform'],'before':info['firmware'],'target':offer['offer']['version'],'adb':str(adb_path),'created':time.time()}
         self.record(job,'preparing','Проверка root ADB и резервное копирование')

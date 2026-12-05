@@ -1,5 +1,5 @@
 {
-  "version": "0.8.10",
+  "version": "0.8.11",
   "date": "2026-12-05",
   "platforms": [
     "yandexmini_2",
@@ -7,8 +7,8 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 445,
-  "ui_status_regression_checks": 207,
+  "tests_passed": 459,
+  "ui_status_regression_checks": 220,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -133,7 +133,16 @@
   "xiaomi_rd05_identification_fixed": true,
   "automatic_prior_installer_cleanup_after_bridge": true,
   "bridge_parking_supported": true,
-  "bridge_parking_hardware_tested": false,
+  "bridge_parking_hardware_tested": true,
   "root_helper_revision": 6,
-  "xiaomi_http_only_helper_dhcp_restart_fixed": true
+  "xiaomi_http_only_helper_dhcp_restart_fixed": true,
+  "bridge_parking_verified_models": [
+    "YNDX-00020",
+    "YNDX-00021"
+  ],
+  "native_ota_user_cancellation": true,
+  "native_ota_cancellation_ui_hardware_tested": false,
+  "ota_version_entry_required": false,
+  "expert_chat_selection_implemented": false,
+  "expert_chat_history_read_verified": true
 }

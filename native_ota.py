@@ -140,6 +140,28 @@ def start(c,job_id,confirmation,park_bridge=False):
             raise
     monitor(c,job_id)
 
+def cancel(c,job_id):
+    require(job_id in c.jobs,'Неизвестное задание OTA.')
+    j=c.jobs[job_id]
+    require(j.get('method')=='native-ota' and j.get('phase') in ['installing','waiting','interrupted','error'],'Это задание нельзя остановить до применения. Используйте продолжение восстановления.')
+    require(re.fullmatch('[0-9a-f]{32}',j['id']) and j.get('remote_stage')=='/data/opt/pc-native-ota-'+j['id'],'Не подтверждён каталог штатного OTA.')
+    f=c.jobdir(j);require(sha(f/'backup.PRIVATE.tar')==j['backup_sha256'],'Резервная копия повреждена; остановка не выполнялась.')
+    for name in ['launch.before.json','ota.blocked.pub','device.blocked.sh','apply.blocked.sh']:
+        require((f/name).is_file() and not (f/name).is_symlink(),'Нет проверенного файла для отключения OTA: '+name)
+    with Device(c.profiles[j['host']]) as d:
+        info=d.identity();require(info['device_id']==j['device_id'],'Изменилась колонка. Остановка запрещена.')
+        if info['firmware']!=j['before'] or d.run('fw_printenv -n boot_to_recovery').strip()!=b'0':return False
+        ps=d.run('ps w');launch=d.read(Q+'/launch.json');blocked=b'--updatesd' not in launch
+        if any(x in ps for x in [b'apply_packed_ota',b'device_ota_update.sh']):return False
+        if not blocked:require((f/'native-before/launch.json').is_file() and launch==(f/'native-before/launch.json').read_bytes(),'Системный запуск изменился после начала OTA. Автоматическая остановка запрещена.')
+        already_stopped=blocked and b'--updatesd' not in ps
+        if already_stopped:require(b'ubi0:rootfs / ubifs ro,' in d.read('/proc/mounts'),'Не подтверждён режим rootfs после остановки OTA.')
+    j.pop('cancel_requested',None)
+    if already_stopped:bridge_parking.return_before_apply(c,j)
+    elif not stop_before_apply(c,j):return False
+    c.record(j,'cancelled','Загрузка OTA остановлена пользователем. OTA выключено; можно начать новое обновление.'+(' Bridge возвращён.' if j.get('bridge_parking',{}).get('state')=='restored' else ''))
+    return True
+
 def stop_before_apply(c,j):
     """Freeze the downloader, refuse to interrupt an already running OTA applier."""
     f=c.jobdir(j);remote=j['remote_stage'];target='/bkupgrade/update_'+j['target']+'.img'
@@ -191,7 +213,7 @@ def monitor(c,job_id):
             elif actual==j['before'] and flag==b'0':
                 with Device(c.profiles[j['host']]) as d:
                     return_old=bridge_parking.pending(j) and b'--updatesd' not in d.read(Q+'/launch.json')
-                    if not return_old:
+                    if not return_old and not j.get('cancel_requested'):
                         log=d.read('/data/quasar/daemons_logs/updatesd.log').decode(errors='replace')
                         (c.jobdir(j)/'updatesd.PRIVATE.log').write_text(log,encoding='utf-8')
                         progress=re.findall(r'Update download progress - (\d+)%',log)
@@ -208,6 +230,13 @@ def monitor(c,job_id):
                 c.record(j,'interrupted','Возврат Bridge не подтверждён. Копия на ПК сохранена; продолжите восстановление.');raise
             c.record(j,'native_failed','OTA не применено. Bridge возвращён и проверен.');return
         if ready:c.recover(j,adb);return
+        if j.get('cancel_requested'):
+            try:
+                if cancel(c,job_id):return
+                j.pop('cancel_requested',None);save(c.jobdir(j)/'job.json',j)
+                c.emit('stage',{'host':j['host'],'message':'Остановка не разрешена: применение уже могло начаться. Наблюдение и восстановление продолжаются.'})
+            except Exception:
+                c.record(j,'interrupted','Остановка OTA не подтверждена. Продолжите восстановление этого задания.');raise
         if abort:
             try:stopped=stop_before_apply(c,j)
             except Exception:
