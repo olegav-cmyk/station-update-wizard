@@ -1,11 +1,36 @@
 import json,tempfile,unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock,patch
 from core import WizardError
-from bridge_staging import cleanup_stage
+from bridge_staging import cleanup_stage,cleanup_installers
 
 SHA='a'*64;STAGE='/data/opt/wizard-app-'+'b'*32
 class StagingTests(unittest.TestCase):
+    def test_sweep_automatically_cleans_prior_installer_and_root_copies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=self.device();d.identity.return_value={'device_id':'fixture'};app=Mock();app.coordinator.jobs={}
+            files=[{'path':STAGE+'/package/bin/quasar-bridge','category':'Неиспользуемая копия программы'},{'path':'root-stage-fixture','category':'Неиспользуемая копия программы'},{'path':'log-fixture','category':'Старый журнал'},{'path':'ota-fixture','category':'Пакет завершённого задания OTA'}]
+            with patch('cleanup.preview',side_effect=[{'id':'plan','files':files},{'id':'empty','files':[]}]),patch('cleanup.clean',return_value={'removed':2,'skipped':0}) as clean:
+                cleanup_installers(app,'host',d,SHA,Path(tmp))
+            clean.assert_called_once_with(app,'host','plan',[STAGE+'/package/bin/quasar-bridge','root-stage-fixture'])
+            self.assertTrue(json.loads((Path(tmp)/'installer-sweep.json').read_text())['complete'])
+    def test_sweep_does_not_repeat_occupied_files_or_roll_back_bridge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=self.device();d.identity.return_value={'device_id':'fixture'};app=Mock();app.coordinator.jobs={}
+            with patch('cleanup.preview',return_value={'id':'plan','files':[{'path':'occupied-fixture','category':'Неиспользуемая копия программы'}]}),patch('cleanup.clean',return_value={'removed':0,'skipped':1}) as clean:
+                with self.assertRaisesRegex(WizardError,'Bridge установлен и проверен'):cleanup_installers(app,'host',d,SHA,Path(tmp))
+            self.assertEqual(clean.call_count,1);self.assertFalse(json.loads((Path(tmp)/'installer-sweep.json').read_text())['complete'])
+            self.assertFalse(any('control.sh stop' in c.args[0] for c in d.run.call_args_list))
+    def test_unhealthy_bridge_never_starts_automatic_sweep(self):
+        with tempfile.TemporaryDirectory() as tmp,patch('cleanup.preview') as preview,patch('cleanup.clean') as clean:
+            with self.assertRaises(WizardError):cleanup_installers(Mock(),'host',self.device(health='bad'),SHA,Path(tmp))
+            preview.assert_not_called();clean.assert_not_called()
+    def test_archive_failure_is_reported_without_committing_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=self.device();d.identity.return_value={'device_id':'fixture'};app=Mock();app.coordinator.jobs={}
+            with patch('cleanup.preview',return_value={'id':'plan','files':[{'path':'fixture','category':'Установочный архив Bridge'}]}),patch('cleanup.clean',side_effect=WizardError('archive-failed')):
+                with self.assertRaisesRegex(WizardError,'Bridge установлен и проверен'):cleanup_installers(app,'host',d,SHA,Path(tmp))
+            self.assertFalse(json.loads((Path(tmp)/'installer-sweep.json').read_text())['complete'])
     def device(self,health='ok',digest=SHA,ota=b'0',result=b'STAGE_REMOVED'):
         d=Mock();d.run.side_effect=lambda cmd,**kw:json.dumps({'status':health}).encode() if 'healthz' in cmd else (digest+' active').encode() if cmd.startswith('sha256sum ') else ota if cmd=='fw_printenv -n boot_to_recovery' else result
         return d

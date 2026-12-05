@@ -21,7 +21,8 @@ def category(path,info,jobs):
 
 def preview(d,info,jobs,paths=None):
     if paths is None:paths=d.run('find /data/opt /data/quasar/daemons_logs -maxdepth 5 -type f 2>/dev/null; true').decode().splitlines()
-    eligible=sorted({p for p in paths if category(p,info,jobs)})[:100]
+    installers={'Неиспользуемая копия программы','Установочный архив Bridge','Файлы распакованного установщика Bridge'}
+    eligible=sorted({p for p in paths if category(p,info,jobs)},key=lambda p:(category(p,info,jobs) not in installers,p))[:100]
     files=[]
     if eligible:
         commands=[]

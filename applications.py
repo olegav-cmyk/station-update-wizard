@@ -3,7 +3,7 @@ import asyncio,copy,hashlib,importlib.util,json,os,re,select,socket,socketserver
 from pathlib import Path
 from core import Device,Q,WizardError,require,save,sha,free_bytes
 from model_adapters import application_identity,readonly_root
-from bridge_staging import cleanup_stage
+from bridge_staging import cleanup_stage,cleanup_installers
 
 PACKAGE=Path(__file__).resolve().parent;EXPERT=PACKAGE/'vendor/expert'
 spec=importlib.util.spec_from_file_location('bundled_expert',EXPERT/'wizard_core.py');expert=importlib.util.module_from_spec(spec);spec.loader.exec_module(expert)
@@ -117,6 +117,7 @@ echo ACT_SUPPORT_READY
         retired=retire_bridge_backups(app,host,d,folder,manifest['binary_sha256'])
         app.event('application',{'host':host,'message':'Bridge проверен. Удаление установочных файлов с колонки…'})
         cleanup_stage(d,stage,manifest['binary_sha256'],folder)
+        cleanup_installers(app,host,d,manifest['binary_sha256'],folder)
         save(folder/'result.json',{'complete':True,'mode':mode,'sha256':manifest['binary_sha256'],'retired_copies':sum(x.get('removed',False) for x in retired)})
 
 def update_expert(app,host):
@@ -173,6 +174,7 @@ echo BRIDGE_INSTALLED
     with Device(profile) as d:
         app.event('application',{'host':host,'message':'Автозапуск Bridge проверен. Удаление архива и распакованного установщика…'})
         cleanup_stage(d,stage,manifest['binary_sha256'],folder)
+        cleanup_installers(app,host,d,manifest['binary_sha256'],folder)
 
 def wait_boot(profile):
     time.sleep(8)
@@ -314,7 +316,9 @@ class ProviderManager:
             raise
         save(self.app.private/'expert'/('result-'+host+'.json'),result)
         # Retire binaries only after the outer voice/reboot verification succeeded.
-        with Device(p) as d:result['retired_copies']=retire_bridge_backups(self.app,host,d,folder,result['binary_sha256'])
+        with Device(p) as d:
+            result['retired_copies']=retire_bridge_backups(self.app,host,d,folder,result['binary_sha256'])
+            cleanup_installers(self.app,host,d,result['binary_sha256'],folder)
         save(self.app.private/'expert'/('result-'+host+'.json'),result);self.sessions[host].update(status='complete',message='Алиса-Эксперт установлена и проверена после перезагрузки')
 
 class ExpertWindowClosed(WizardError):pass

@@ -1,5 +1,5 @@
 {
-  "version": "0.8.8",
+  "version": "0.8.9",
   "date": "2026-12-05",
   "platforms": [
     "yandexmini_2",
@@ -7,7 +7,7 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 406,
+  "tests_passed": 410,
   "ui_status_regression_checks": 200,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
@@ -130,5 +130,6 @@
   "zte_f680_web_experimental": true,
   "zte_f680_authenticated_hardware_tested": false,
   "bridge_staging_cleanup_after_verification": true,
-  "xiaomi_rd05_identification_fixed": true
+  "xiaomi_rd05_identification_fixed": true,
+  "automatic_prior_installer_cleanup_after_bridge": true
 }
