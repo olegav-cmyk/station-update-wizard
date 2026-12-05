@@ -4,6 +4,25 @@ from unittest.mock import Mock,patch
 import core,cleanup
 
 class CleanupTests(unittest.TestCase):
+    def test_many_installer_files_use_bounded_dropbear_requests(self):
+        paths=['/data/opt/wizard-app-'+format(i,'032x')+'/package/bin/quasar-bridge' for i in range(20)]
+        d=Mock();d.run.return_value=b'';cleanup.preview(d,self.info(),[],paths)
+        self.assertGreater(d.run.call_count,1)
+        self.assertTrue(all(len(c.args[0].encode())<=2800 for c in d.run.call_args_list))
+        combined='\n'.join(c.args[0] for c in d.run.call_args_list)
+        for path in paths:self.assertIn(path,combined)
+    def test_unpacked_installer_files_are_found_without_selecting_live_settings(self):
+        base='/data/opt/wizard-app-'+('a'*32)+'/'
+        for name in ['install.sh','package/install.sh','package/control.sh','package/docs/nested/guide.md','package/VERSION','package/config.device.example.json']:
+            self.assertIsNotNone(cleanup.category(base+name,self.info(),[]),name)
+        for name in ['package/config.json','package/auth.json','package/runtime.env','package/docs/../../auth.json','authorized_keys']:
+            self.assertIsNone(cleanup.category(base+name,self.info(),[]),name)
+    def test_old_installer_copies_are_candidates_but_runtime_and_credentials_are_not(self):
+        for path in ['/data/opt/wizard-app-'+('a'*32)+'/package/bin/quasar-bridge','/data/opt/wizard-root-'+('b'*32)+'/dropbear','/data/opt/wizard-root-'+('b'*32)+'/dropbearkey']:
+            self.assertIsNotNone(cleanup.category(path,self.info(),[]))
+        for path in ['/data/opt/quasar-bridge/app/bin/quasar-bridge','/data/opt/bin/dropbear','/data/opt/wizard-app-'+('a'*32)+'/package/config.json','/data/opt/wizard-root-'+('b'*32)+'/authorized_keys']:
+            self.assertIsNone(cleanup.category(path,self.info(),[]))
+
     path='/data/opt/quasar-bridge/service.log.1'
     host='192.168.1.20'
     def info(self):return {'host':self.host,'device_id':'fixture','firmware':'current'}

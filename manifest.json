@@ -1,5 +1,5 @@
 {
-  "version": "0.8.7",
+  "version": "0.8.8",
   "date": "2026-12-05",
   "platforms": [
     "yandexmini_2",
@@ -7,8 +7,8 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 385,
-  "ui_status_regression_checks": 195,
+  "tests_passed": 406,
+  "ui_status_regression_checks": 200,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -126,5 +126,9 @@
   "root_ics_tester_hardware_verified": false,
   "xiaomi_stock_router_experimental": true,
   "xiaomi_router_hardware_tested": false,
-  "target_only_temporary_dhcp": true
+  "target_only_temporary_dhcp": true,
+  "zte_f680_web_experimental": true,
+  "zte_f680_authenticated_hardware_tested": false,
+  "bridge_staging_cleanup_after_verification": true,
+  "xiaomi_rd05_identification_fixed": true
 }

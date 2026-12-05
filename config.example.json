@@ -15,7 +15,8 @@
     "key": "",
     "known_hosts": "%USERPROFILE%/.ssh/known_hosts",
     "type": "openwrt",
-    "web_password": ""
+    "web_password": "",
+    "web_login": "admin"
   },
   "chatgpt": {
     "model": "gpt-6-luna",

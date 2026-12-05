@@ -19,6 +19,7 @@
   "THIRD_PARTY_NOTICES.md",
   "VERIFICATION.md",
   "XIAOMI_ROUTER.md",
+  "ZTE_ROUTER.md",
   "amnezia_install.py",
   "api_install.py",
   "app_install.py",
@@ -26,6 +27,7 @@
   "applications.py",
   "bootstrap.py",
   "bridge_build.py",
+  "bridge_staging.py",
   "cleanup.py",
   "config.example.json",
   "configuration.py",
@@ -73,6 +75,7 @@
   "test_adb_preflight.py",
   "test_app_updates.py",
   "test_bridge_retirement.py",
+  "test_bridge_staging.py",
   "test_cleanup.py",
   "test_cold_start.py",
   "test_core.py",
@@ -95,6 +98,7 @@
   "test_wifi_pairing.py",
   "test_windows_ics.py",
   "test_xiaomi_router.py",
+  "test_zte_router.py",
   "tools/build_armv7.py",
   "tools/package_release.py",
   "vendor/amnezia/LICENSE-AmneziaWG",
@@ -140,5 +144,6 @@
   "web/index.html",
   "wifi_pairing.py",
   "windows_ics.py",
-  "xiaomi_router.py"
+  "xiaomi_router.py",
+  "zte_router.py"
 ]

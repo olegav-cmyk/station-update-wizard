@@ -140,7 +140,7 @@ class RootManager:
         s.update(phase='stopped',approved_factory='',message='Стенд остановлен. Верните штатный DNS колонки на роутере.');save(Path(s['directory'])/'session.json',s);(Path(s['directory'])/'stop.request').touch()
     def restart_observation(self,host):
         s=self.sessions[host];observed=self.public().get(host,{})
-        if getattr(self,'app',None):require(self.app.router_dns.sessions.get(host,{}).get('mode')!='xiaomi-stock' or self.app.router_dns.sessions[host].get('status') not in ['applying','configured','restore_required'],'Сначала верните DHCP Xiaomi кнопкой остановки подготовки, затем подготовьте заново.')
+        if getattr(self,'app',None):require(self.app.router_dns.sessions.get(host,{}).get('mode') not in ['xiaomi-stock','zte-stock'] or self.app.router_dns.sessions[host].get('status') not in ['applying','configured','restore_required'],'Сначала верните DHCP роутера кнопкой остановки подготовки, затем подготовьте заново.')
         require(not s.get('approved_factory') and not observed.get('streaming'),'Перезапуск наблюдения запрещён после разрешения прошивки.')
         folder=Path(s['directory']);(folder/'stop.request').touch()
         for _ in range(100):

@@ -56,7 +56,7 @@ class InitialSetup:
         app=self.app;p,d,platform,device_id=self.target(host);require(host in self.public(),'Сначала сохраните карточку станции.')
         require(not self.public()[host]['prepare_reason'],self.public()[host]['prepare_reason'])
         require(isinstance(manual_dns,bool),'Неверный способ настройки DNS.')
-        require(not manual_dns or app.settings.get('router',{}).get('type')!='xiaomi-stock','Для Xiaomi выберите автоматическую подготовку, сняв ручной DNS.')
+        require(not manual_dns or app.settings.get('router',{}).get('type') not in ['xiaomi-stock','zte-stock'],'Для штатного роутера выберите автоматическую подготовку, сняв ручной DNS.')
         lan_ip=validate_host(lan_ip or self.pc_address(host))
         require(lan_ip in [n.get('address') for n in app.networks],'Выберите LAN-адрес этого компьютера из домашней сети станции.')
         if not manual_dns:require(app.settings.get('router',{}).get('address'),'Укажите роутер в настройках шага 1 или выберите ручную настройку DNS.')

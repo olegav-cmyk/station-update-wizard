@@ -13,7 +13,7 @@ MODELS={'yandexmini_2':{'name':'Станция Мини 2','compatible':'yandex,
 UPLOAD_CHUNK=2*1024*1024
 SPACE_RESERVE=6*1024*1024
 def archival_binary(path):
-    return bool(re.fullmatch(r'/data/opt/quasar-bridge/(?:upgrade082/previous/quasar-bridge|act-upgrade-[0-9a-f]{32}/bridge.previous|listen-fix-backup-\d{8}/quasar-bridge|binary\.before-011|app\.previous/bin/quasar-bridge)|/data/opt/alice-expert/wizard-backups/[0-9-]+/bridge|/data/opt/codex-root-stage/dropbear(?:key)?',path))
+    return bool(re.fullmatch(r'/data/opt/quasar-bridge/(?:upgrade082/previous/quasar-bridge|act-upgrade-[0-9a-f]{32}/bridge.previous|listen-fix-backup-\d{8}/quasar-bridge|binary\.before-011|app\.previous/bin/quasar-bridge)|/data/opt/alice-expert/wizard-backups/[0-9-]+/bridge|/data/opt/codex-root-stage/dropbear(?:key)?|/data/opt/wizard-app-[0-9a-f]{32}/package/bin/quasar-bridge|/data/opt/wizard-root-[0-9a-f]{32}/dropbear(?:key)?',path))
 def free_bytes(device):return int(device.run('df -k /data').decode().splitlines()[-1].split()[3])*1024
 
 def canonical_paths(path):

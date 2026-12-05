@@ -46,7 +46,7 @@ class Configuration:
             if key=='router':
                 if 'password' in incoming:incoming['password_protected']=protect(str(incoming.pop('password')))
                 if 'web_password' in incoming:incoming['web_password_protected']=protect(str(incoming.pop('web_password')))
-                require(incoming.get('type','openwrt') in ['openwrt','xiaomi-stock'],'Неизвестный тип роутера.')
+                require(incoming.get('type','openwrt') in ['openwrt','xiaomi-stock','zte-stock'],'Неизвестный тип роутера.')
             if key=='profiles':
                 for host,p in incoming.items():
                     validate_host(host);require(isinstance(p,dict),'Неверный профиль.');incoming[host]={k:v for k,v in p.items() if k in ['name','host','port','username','key','known_hosts','alias','device_id','model_id','wifi_mac','experimental_adapter','experimental_consent']};incoming[host]['host']=host

@@ -45,7 +45,7 @@ class MiWiFi:
         key=re.search(r'''\bkey\s*:\s*['"]([^'"]+)['"]''',page);device=re.search(r'''\bdeviceId\s*[:=]\s*['"]([^'"]+)['"]''',page)
         require(key and device,'Не распознан вход штатной MiWiFi. Автоматическое изменение запрещено.')
         info=self.request('/cgi-bin/luci/api/xqsystem/init_info');hardware=str(info.get('hardware','')).upper()
-        require(hardware.startswith('R4A'),'Этот адаптер предназначен только для семейства Router 4A; модель не подтверждена.')
+        require(hardware.startswith('R4A') or (hardware=='RD05' and info.get('model')=='xiaomi.router.rd05'),'Этот адаптер предназначен только для семейства Router 4A; модель не подтверждена.')
         self.identity=hashlib.sha256((hardware+'|'+device[1]).encode()).hexdigest()
         password=unprotect(self.settings.get('web_password_protected',''));require(password,'Укажите пароль администратора веб-интерфейса Xiaomi в настройках роутера.')
         nonce='0_'+device[1]+'_'+str(int(time.time()))+'_'+str(secrets.randbelow(10000))
@@ -58,6 +58,10 @@ class MiWiFi:
         require(name in ['xqnetwork/lan_dhcp','xqnetwork/set_lan_dhcp','misystem/devicelist'],'Неизвестный запрос MiWiFi.')
         suffix='?'+urllib.parse.urlencode(params) if params else ''
         return self.request('/cgi-bin/luci/;stok='+self.token+'/api/'+name+suffix)
+    def devices(self):return self.api('misystem/devicelist').get('list',[])
+    def disable(self,before):self.api('xqnetwork/set_lan_dhcp',{'ignore':'1'})
+    def restore(self,before):self.api('xqnetwork/set_lan_dhcp',{k:v for k,v in before.items() if k!='gateway'})
+    def disabled(self,before):return {**before,'ignore':'1'}
     def dhcp(self):return dhcp_settings(self.api('xqnetwork/lan_dhcp').get('info',{}))
 
 def dhcp_settings(info):
@@ -81,26 +85,30 @@ def station_mac(rows,host,expected=''):
     value=next(iter(found));require(not expected or mac(expected)==value,'IP колонки принадлежит другому MAC.');return value
 
 class XiaomiDNS:
+    mode="xiaomi-stock"
+    client_type=None
+    state_filename="xiaomi-dhcp.json"
+    def connect(self):return (self.client_type or MiWiFi)(self.app.settings["router"]).login()
     def __init__(self,app):
-        self.app=app;self.path=app.private/'xiaomi-dhcp.json';self.sessions=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {};self.consent=set()
+        self.app=app;self.path=app.private/self.state_filename;self.sessions=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {};self.consent=set()
     def persist(self):save(self.path,self.sessions)
     def public(self):
         result={}
         for host,s in self.sessions.items():
             r=self.app.rooting.public().get(host,{})
             result[host]={k:v for k,v in s.items() if k in ['status','message','station_ip','pc_ip','mac','applied_at']}
-            result[host].update(mode='xiaomi-stock',request_observed=r.get('last_station_request',0)>s.get('applied_at',float('inf')),dhcp_ack=bool(r.get('dhcp_ack')))
+            result[host].update(mode=self.mode,request_observed=r.get('last_station_request',0)>s.get('applied_at',float('inf')),dhcp_ack=bool(r.get('dhcp_ack')))
         return result
     def inspect(self,host):
         app=self.app;root=app.rooting.sessions[host];settings=app.settings['router'];profile=app.coordinator.profiles.get(host,{})
-        client=MiWiFi(settings).login();before=client.dhcp();require(before['ignore']=='0','Перед подготовкой DHCP Xiaomi должен быть включён.')
-        hardware=station_mac(client.api('misystem/devicelist').get('list',[]),host,profile.get('wifi_mac',''))
+        client=self.connect();before=client.dhcp();require(before['ignore']=='0','Перед подготовкой DHCP роутера должен быть включён.')
+        hardware=station_mac(client.devices(),host,profile.get('wifi_mac',''))
         networks=[ipaddress.ip_network(n['cidr'],strict=False) for n in app.networks if n.get('address')==root['lan_ip']]
-        require(len(networks)==1 and networks[0].prefixlen==24,'Xiaomi-режим пока поддерживает одну LAN IPv4 /24.')
-        network=networks[0];require(all(ipaddress.ip_address(x) in network for x in [host,before['gateway']]),'Xiaomi, колонка и ПК должны быть в одной LAN /24.')
+        require(len(networks)==1 and networks[0].prefixlen==24,'Режим временного DHCP пока поддерживает одну LAN IPv4 /24.')
+        network=networks[0];require(all(ipaddress.ip_address(x) in network for x in [host,before['gateway']]),'Роутер, колонка и ПК должны быть в одной LAN /24.')
         require(host not in [root['lan_ip'],before['gateway'],str(network.network_address),str(network.broadcast_address)],'Неверный адрес колонки.')
         require(pc_address_stable(root['lan_ip']),'У ПК не подтверждён статический IP или остаток DHCP-аренды больше 30 минут. Назначьте ПК статический адрес в этой LAN, сохранив маску, шлюз и обычный DNS, затем повторите подготовку.')
-        return client,{'status':'ready','mode':'xiaomi-stock','station_ip':host,'pc_ip':root['lan_ip'],'mac':hardware,'router_address':settings['address'],'identity':client.identity,'before':before,'message':'Xiaomi проверен. Временный DHCP будет обслуживать только выбранный MAC.'}
+        return client,{'status':'ready','mode':self.mode,'station_ip':host,'pc_ip':root['lan_ip'],'mac':hardware,'router_address':settings['address'],'identity':client.identity,'before':before,'message':'Роутер проверен. Временный DHCP будет обслуживать только выбранный MAC.'}
     def plan_helper(self,host):
         _,s=self.inspect(host);require(not any(x.get('status') in ACTIVE for x in self.sessions.values()),'Сначала верните DHCP предыдущей операции.')
         self.sessions[host]=s;self.persist();root=self.app.rooting.sessions[host]
@@ -108,36 +116,36 @@ class XiaomiDNS:
         save(Path(root['directory'])/'session.json',root)
     def check(self,host):
         _,fresh=self.inspect(host);saved=self.sessions.get(host,{})
-        require(all(fresh[k]==saved.get(k) for k in ['before','identity','mac','pc_ip']),'Параметры Xiaomi изменились. Повторите подготовку.')
+        require(all(fresh[k]==saved.get(k) for k in ['before','identity','mac','pc_ip']),'Параметры роутер изменились. Повторите подготовку.')
     def apply(self,host):
-        require(host in self.consent,'Подтвердите временное отключение DHCP Xiaomi в шаге 1.')
+        require(host in self.consent,'Подтвердите временное отключение DHCP роутера в шаге 1.')
         self.consent.discard(host);self.check(host);s=self.sessions[host];root=self.app.rooting.sessions[host];live=self.app.rooting.public().get(host,{})
         require(live.get('listening') and live.get('dhcp_ready') and live.get('helper_current'),'Временный DHCP-сервер ПК не подтвердил готовность. Роутер не изменён.')
-        client=MiWiFi(self.app.settings['router']).login();require(client.identity==s['identity'] and client.dhcp()==s['before'],'Xiaomi изменился перед применением.')
-        s.update(status='applying',message='Отключаем DHCP Xiaomi на время настройки выбранной станции.');self.persist()
+        client=self.connect();require(client.identity==s['identity'] and client.dhcp()==s['before'],'роутер изменился перед применением.')
+        s.update(status='applying',message='Отключаем DHCP роутера на время настройки выбранной станции.');self.persist()
         try:
-            client.api('xqnetwork/set_lan_dhcp',{'ignore':'1'})
-            require(client.dhcp()=={**s['before'],'ignore':'1'},'Xiaomi не подтвердил отключение DHCP. Выполните возврат DHCP.')
+            client.disable(s["before"])
+            require(client.dhcp()==client.disabled(s["before"]),'роутер не подтвердил отключение DHCP. Выполните возврат DHCP.')
             now=self.app.rooting.public().get(host,{})
-            require(now.get('listening') and now.get('dhcp_ready'),'Локальный сервер завершился во время настройки Xiaomi. Выполните возврат DHCP.')
+            require(now.get('listening') and now.get('dhcp_ready'),'Локальный сервер завершился во время настройки роутер. Выполните возврат DHCP.')
             (Path(root['directory'])/'dhcp-stop.request').unlink(missing_ok=True);root['dhcp_enabled']=True;save(Path(root['directory'])/'session.json',root)
-            s.update(status='configured',applied_at=time.time(),message='DHCP Xiaomi временно выключен. ПК выдаёт адрес и DNS только выбранной колонке. Подключите её к Wi-Fi через приложение. После процедуры верните DHCP кнопкой остановки подготовки.')
-        except Exception:s.update(status='restore_required',message='Нужен возврат DHCP Xiaomi. Не закрывайте мастер.');raise
+            s.update(status='configured',applied_at=time.time(),message='DHCP роутера временно выключен. ПК выдаёт адрес и DNS только выбранной колонке. Подключите её к Wi-Fi через приложение. После процедуры верните DHCP кнопкой остановки подготовки.')
+        except Exception:s.update(status='restore_required',message='Нужен возврат DHCP роутера. Не закрывайте мастер.');raise
         finally:self.persist()
     def restore_if_active(self,host):
         s=self.sessions.get(host)
         if not s or s.get('status') not in ACTIVE:return
         live=self.app.rooting.public().get(host,{});require(not live.get('streaming'),'Идёт передача прошивки. Возврат DHCP запрещён.')
-        s.update(status='restore_required',message='Возвращаем DHCP Xiaomi. При ошибке повторите возврат; исходные параметры сохранены.');self.persist()
-        require(self.app.settings['router']['address']==s['router_address'],'Верните исходный адрес Xiaomi для восстановления DHCP.')
+        s.update(status='restore_required',message='Возвращаем DHCP роутера. При ошибке повторите возврат; исходные параметры сохранены.');self.persist()
+        require(self.app.settings['router']['address']==s['router_address'],'Верните исходный адрес роутера для восстановления DHCP.')
         root=self.app.rooting.sessions[host];folder=Path(root['directory']);root['dhcp_enabled']=False;save(folder/'session.json',root);(folder/'dhcp-stop.request').touch()
         for _ in range(30):
             state=json.loads((folder/'observed.json').read_text(encoding='utf-8')) if (folder/'observed.json').exists() else {}
             if not state.get('dhcp_ready') or process_alive(state.get('pid')) is False:break
             time.sleep(.2)
         else:raise WizardError('Временный DHCP ПК ещё не остановлен. Повторите возврат.')
-        client=MiWiFi(self.app.settings['router']).login();require(client.identity==s['identity'],'Изменился Xiaomi. Автовозврат запрещён.')
-        current=client.dhcp();before=s['before'];require(current in [before,{**before,'ignore':'1'}],'DHCP Xiaomi изменён вне мастера. Автовозврат остановлен; исходные параметры сохранены.')
-        if current!=before:client.api('xqnetwork/set_lan_dhcp',{k:v for k,v in before.items() if k!='gateway'})
-        require(client.dhcp()==before,'Возврат DHCP Xiaomi не подтверждён. Повторите восстановление.')
-        s.update(status='restored',message='DHCP Xiaomi восстановлен, временный DHCP ПК остановлен.');self.persist()
+        client=self.connect();require(client.identity==s['identity'],'Изменился роутер. Автовозврат запрещён.')
+        current=client.dhcp();before=s['before'];require(current in [before,client.disabled(before)],'DHCP роутера изменён вне мастера. Автовозврат остановлен; исходные параметры сохранены.')
+        if current!=before:client.restore(before)
+        require(client.dhcp()==before,'Возврат DHCP роутера не подтверждён. Повторите восстановление.')
+        s.update(status='restored',message='DHCP роутера восстановлен, временный DHCP ПК остановлен.');self.persist()

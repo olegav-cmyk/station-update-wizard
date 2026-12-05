@@ -12,6 +12,7 @@ def category(path,info,jobs):
     if re.fullmatch(r'/data/opt/(?:quasar-bridge|amneziawg)/service\.log\.[1-9][0-9]?(?:\.gz)?',path):return 'Старый журнал'
     if re.fullmatch(r'/data/quasar/daemons_logs/[A-Za-z0-9_-]+\.log\.[1-9][0-9]?(?:\.gz)?',path):return 'Старый журнал системной службы'
     if re.fullmatch(r'/data/opt/wizard-app-[0-9a-f]{32}/release\.tar\.gz',path):return 'Установочный архив Bridge'
+    if re.fullmatch(r'/data/opt/wizard-app-[0-9a-f]{32}/(?:install\.sh|package/(?:ARCH|VERSION|LICENSE|NOTICE|THIRD_PARTY_NOTICES|SOURCE\.md|S96quasar-bridge|config\.device\.example\.json|(?:start|control|install|setup|uninstall|firmware)\.sh|docs/[A-Za-z0-9_./-]+))',path):return 'Файлы распакованного установщика Bridge'
     m=re.fullmatch(r'/data/opt/pc-ota-([0-9a-f]{32})/update\.swu(?:\.partial)?',path)
     if m:
         job=next((j for j in jobs if j.get('id')==m[1]),{})
@@ -28,7 +29,15 @@ def preview(d,info,jobs,paths=None):
             p=shlex.quote(path)
             canonical=' || '.join('test "$resolved" = '+shlex.quote(x) for x in canonical_paths(path))
             commands.append(f'resolved=$(readlink -f {p}); if test -f {p} && test ! -L {p} && {{ {canonical}; }}; then printf "%s\\t" {p}; ls -lni {p}; fi')
-        rows=d.run('\n'.join(commands)).decode().splitlines()
+        # Dropbear rejects large exec requests. Keep every metadata batch bounded.
+        rows=[];batch=[];used=0
+        for command in commands:
+            size=len(command.encode('utf-8'))+1
+            require(size<=2800,'Слишком длинный путь установочного остатка; проверьте его вручную.')
+            if batch and used+size>2800:
+                rows.extend(d.run('\n'.join(batch)).decode().splitlines());batch=[];used=0
+            batch.append(command);used+=size
+        if batch:rows.extend(d.run('\n'.join(batch)).decode().splitlines())
         for row in rows:
             try:
                 path,values=row.split('\t');parts=values.split();inode,links,size=int(parts[0]),int(parts[2]),int(parts[5]);mtime=' '.join(parts[6:9])

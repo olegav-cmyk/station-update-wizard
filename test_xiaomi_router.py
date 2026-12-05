@@ -58,6 +58,19 @@ class DhcpTests(unittest.TestCase):
         data=reply(packet(8,ciaddr=HOST),CONFIG);self.assertEqual(data[16:20],b'\0'*4);self.assertNotIn(51,options(data))
 
 class XiaomiTests(unittest.TestCase):
+    def test_tester_rd05_4a_gigabit_uses_sha256_login(self):
+        client=MiWiFi({'address':'192.168.31.1','web_password_protected':'fixture'});calls=[]
+        def request(path,data=None,raw=False):
+            calls.append((path,data))
+            if raw:return "key: 'public'; deviceId='02:00:00:00:00:01';"
+            if path.endswith('init_info'):return {'hardware':'RD05','model':'xiaomi.router.rd05','displayName':'Xiaomi路由器4A千兆版','romversion':'1.0.34','newEncryptMode':1}
+            return {'token':'a'*32}
+        client.request=request
+        with patch('xiaomi_router.unprotect',return_value='fixture'):client.login()
+        self.assertEqual(len(calls[-1][1]['password']),64)
+    def test_unknown_rd_model_is_not_accepted_by_similarity(self):
+        client=MiWiFi({'address':'192.168.31.1'});client.request=Mock(side_effect=["key:'key';deviceId='id';",{'hardware':'RD05','model':'xiaomi.router.rd08'}])
+        with self.assertRaises(WizardError):client.login()
     def test_web_password_is_encrypted_and_not_returned_or_exported(self):
         from configuration import Configuration
         config=object.__new__(Configuration);config.data={'router':{'address':'','port':22,'lan_interface':'lan'},'default_ssh':{'port':2222}}
@@ -120,6 +133,9 @@ class XiaomiTransactionTests(unittest.TestCase):
         self.manager=XiaomiDNS(self.app);self.before=dhcp_settings(INFO);self.client=Mock();self.client.identity='router'
         self.manager.sessions[HOST]={'status':'ready','mac':MAC,'pc_ip':PC,'station_ip':HOST,'identity':'router','router_address':'192.168.31.1','before':copy.deepcopy(self.before)}
         self.client.dhcp.return_value=self.before
+        self.client.disabled.side_effect=lambda before:{**before,'ignore':'1'}
+        self.client.disable.side_effect=lambda before:self.client.api('xqnetwork/set_lan_dhcp',{'ignore':'1'})
+        self.client.restore.side_effect=lambda before:self.client.api('xqnetwork/set_lan_dhcp',{k:v for k,v in before.items() if k!='gateway'})
         self.factory=patch('xiaomi_router.MiWiFi');f=self.factory.start();self.addCleanup(self.factory.stop);f.return_value.login.return_value=self.client
         self.manager.check=Mock()
     def test_no_consent_means_no_router_write(self):
