@@ -7,6 +7,11 @@ from rooting import RootManager
 from core import WizardError
 
 class HealthTests(unittest.TestCase):
+    def test_restart_preserves_existing_ics_grant_and_waits_for_return(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m=object.__new__(RootManager);m.sessions={'host':{'directory':tmp,'phase':'running','approved_factory':''}};m.public=lambda:{'host':{'pid':123,'streaming':False}};m.start=Mock()
+            with patch('rooting.process_alive',return_value=False),patch('rooting.lease_status',side_effect=[{'phase':'stopped','restore_required':True},{'phase':'restored'}]):m.restart_observation('host')
+            m.start.assert_called_once_with('host',stop_ics=True)
     def assess(self,observed,alive=True,tcp=True,dns=True):
         with patch.object(h,'process_alive',return_value=alive),patch.object(h,'reachable',return_value=tcp),patch.object(h,'dns_reachable',return_value=dns):return h.assess(observed,'192.168.1.10',100,now=105)
     def test_dead_process_invalidates_old_ready_file(self):
@@ -52,7 +57,7 @@ class HealthTests(unittest.TestCase):
     def test_heartbeat_is_not_a_changing_ui_field(self):
         with tempfile.TemporaryDirectory() as tmp:
             m=object.__new__(RootManager);m.sessions={'192.168.1.20':{'directory':tmp,'lan_ip':'192.168.1.10','phase':'running'}}
-            (Path(tmp)/'observed.json').write_text('{"listening":true,"pid":123,"heartbeat":100,"helper_revision":5}')
+            (Path(tmp)/'observed.json').write_text('{"listening":true,"pid":123,"heartbeat":100,"helper_revision":6}')
             with patch('rooting.assess',return_value={'listening':True}),patch('rooting.reachable',return_value=False):result=m.public()['192.168.1.20']
             self.assertNotIn('heartbeat',result);self.assertTrue(result['helper_current']);self.assertFalse(result['adb_available'])
 

@@ -5,6 +5,17 @@ from Crypto.PublicKey import RSA
 import core,native_ota as native
 
 class NativeTests(unittest.TestCase):
+    def test_invalid_parking_choice_is_rejected_before_device_access(self):
+        with tempfile.TemporaryDirectory() as t,patch.object(native,'Device') as device:
+            with self.assertRaises(core.WizardError):native.start(core.Coordinator(t),'job','new',park_bridge='false')
+            device.assert_not_called()
+    def test_failed_return_during_old_firmware_resume_is_not_swallowed(self):
+        with tempfile.TemporaryDirectory() as t:
+            c=core.Coordinator(t);j={'id':'job','host':'192.168.1.2','before':'old','target':'new','adb':'adb','bridge_parking':{'state':'parked'}};c.jobs['job']=j;c.profiles[j['host']]={};adb=Mock();adb.shell.side_effect=[b'old',b'0'];d=Mock();d.read.return_value=b'blocked'
+            with patch.object(native,'ADB',return_value=adb),patch.object(c,'assert_adb_identity'),patch.object(native,'Device') as device,patch('bridge_parking.return_before_apply',side_effect=core.WizardError('return-failed')):
+                device.return_value.__enter__.return_value=d
+                with self.assertRaisesRegex(core.WizardError,'return-failed'):native.monitor(c,'job')
+            self.assertEqual(j['phase'],'interrupted')
     @classmethod
     def setUpClass(cls):cls.key=RSA.generate(2048)
     def bundle(self):
@@ -43,10 +54,25 @@ class NativeTests(unittest.TestCase):
                 return files[name]
             d.run.side_effect=run;d.read.side_effect=read
             with patch.object(native,'Device') as factory,patch.object(native,'ADB'),patch.object(c,'assert_adb_identity'),patch.object(native,'verify_package',return_value={'bytes':68813824}) as verify,patch.object(native,'monitor') as monitor:
-                factory.return_value.__enter__.return_value=d;native.start(c,j['id'],'new')
+                factory.return_value.__enter__.return_value=d;native.start(c,j['id'],'new',park_bridge=getattr(self,'parking_override',False))
                 verify.assert_called_once();monitor.assert_called_once_with(c,j['id'])
             d.put_firmware.assert_not_called();self.assertEqual(len(d.put.call_args_list),5)
             self.assertTrue(all(not x.args[1].endswith(('.swu','.img')) for x in d.put.call_args_list));self.assertEqual(j['method'],'native-ota');self.assertIn('reboot',d.client.exec_command.call_args.args[0])
+    def test_native_passes_parking_option_before_enabling_ota(self):
+        self.parking_override=True
+        def park(c,j,d,size,consent):
+            self.assertTrue(consent);self.assertEqual(size,68813824);d.put.assert_not_called();return True
+        with patch('bridge_parking.park_if_needed',side_effect=park) as call:self.test_native_start_uploads_only_controls_and_never_pc_firmware()
+        self.assertEqual(call.call_count,1)
+    def test_aborted_ota_does_not_hide_bridge_restore_failure(self):
+        with tempfile.TemporaryDirectory() as t:
+            c=core.Coordinator(t);j={'id':'job','host':'192.168.1.2','before':'old','target':'new','remote_stage':'/data/opt/test','bridge_parking':{'state':'parked'}};c.profiles[j['host']]={};c.jobdir(j).mkdir(parents=True);d=Mock();d.identity.return_value={'firmware':'old'}
+            d.run.side_effect=lambda cmd:b'0' if cmd=='fw_printenv -n boot_to_recovery' else b'123 root /system/vendor/quasar/maind --updatesd' if cmd=='ps w' else b'NATIVE_OTA_STOPPED' if cmd.startswith('sh ') else b''
+            d.read.side_effect=lambda path:b'ubi0:rootfs / ubifs ro,' if path=='/proc/mounts' else b'blocked'
+            with patch.object(native,'Device') as factory,patch.object(native.time,'sleep'),patch('bridge_parking.return_before_apply',side_effect=core.WizardError('restore-failed')):
+                factory.return_value.__enter__.return_value=d
+                with self.assertRaisesRegex(core.WizardError,'restore-failed'):native.stop_before_apply(c,j)
+            self.assertNotEqual(j.get('phase'),'native_failed');self.assertEqual(d.client.exec_command.call_count,1)
     def test_force_check_wire_contract(self):
         self.assertEqual(native.force_message(),bytes.fromhex('e20f0308ac02e80ff501'))
     def test_bundle_bound_to_full_version_and_device(self):

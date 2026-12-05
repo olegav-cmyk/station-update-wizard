@@ -395,6 +395,7 @@ class Coordinator:
             d.run('sync');manifest['after_free_bytes']=free_bytes(d);save(folder/'manifest.json',manifest)
         result=self.storage(host);result['archive_directory']=str(folder);return result
     def snapshot(self,host,adb_path):
+        require(not any(j.get('host')==host and j.get('bridge_parking',{}).get('state') in ['parking','parked','restoring','returned'] for j in self.jobs.values()),'Сначала верните временно перенесённый Bridge из существующего задания.')
         require(not any(j.get('host')==host and j.get('phase') in ['installing','waiting','recovering','interrupted','verify_failed','error'] for j in self.jobs.values()),'Сначала завершите текущее обновление или восстановление этой колонки.')
         info=self.inspect(host);offer=self.offer(host);p=self.profiles[host];folder=self.root/'jobs'/uuid.uuid4().hex;folder.mkdir(parents=True)
         job={'id':folder.name,'host':host,'device_id':info['device_id'],'platform':info['platform'],'before':info['firmware'],'target':offer['offer']['version'],'adb':str(adb_path),'created':time.time()}
@@ -462,13 +463,16 @@ class Coordinator:
     @staticmethod
     def assert_adb_identity(adb,job):
         cmd=adb.shell('cat /proc/cmdline').decode();require(re.search(r'(?:^|\s)androidboot\.deviceid='+re.escape(job['device_id'])+r'(?:\s|$)',cmd),'ADB подключён к другому устройству.')
-    def install(self,job_id,confirmation):
+    def install(self,job_id,confirmation,park_bridge=False):
+        require(isinstance(park_bridge,bool),'Неверная настройка переноса Bridge.')
         require(job_id in self.jobs,'Неизвестное задание.');job=self.jobs[job_id];require(job['phase'] in ['prepared','upload_failed','native_failed'],'Сначала подготовьте резервную копию.')
         require(confirmation==job['target'],'Для установки введите полную предлагаемую версию.')
+        from bridge_parking import park_if_needed,pending,return_before_apply
+        require(not pending(job),'Сначала верните временно перенесённый Bridge или продолжите это задание.')
         folder=self.jobdir(job);p=self.profiles[job['host']];require(sha(folder/'backup.PRIVATE.tar')==job['backup_sha256'],'Повреждена резервная копия.')
         path=self.root/'downloads'/job['platform']/(job['target']+'.swu');require(path.exists(),'Сначала скачайте прошивку.')
         offer=self.offer(job['host']);require(offer['offer']['version']==job['target'],'Предложение изменилось; подготовьте новое задание.')
-        proof=verify_package(path,job['platform'],offer['offer']['crc32'])
+        proof=verify_package(path,job['platform'],offer['offer']['crc32']);job['package_sha256']=proof['sha256']
         adb=ADB(job['adb'],job['host']);adb.connect();self.assert_adb_identity(adb,job)
         job['method']='pc-file';self.record(job,'uploading','Передача проверенного OTA на колонку')
         remote='/data/opt/pc-ota-'+job['id']
@@ -477,6 +481,7 @@ class Coordinator:
                 require(d.identity()['firmware']==job['before'],'Версия устройства изменилась после резервирования.')
                 if job.get('bridge_present',True):require(d.read('/data/opt/quasar-bridge/config.json')==(folder/'bridge.config.json').read_bytes(),'Настройки изменились после резервирования; подготовьте новое задание.')
                 d.run('umask 077; mkdir -p '+remote)
+                park_if_needed(self,job,d,proof['bytes'],park_bridge)
                 d.put_firmware(path,remote+'/update.swu',lambda received,total,free:self.emit('upload',{'host':job['host'],'received':received,'total':total,'free':free}))
                 d.put(folder/'apply.native.sh',remote+'/apply.native.sh')
                 script=f'''set -eu
@@ -504,11 +509,15 @@ apply_packed_ota {remote}/update.swu /bkupgrade/ota
                 d.client.exec_command('nohup sh '+remote+'/apply.sh > '+remote+'/apply.log 2>&1 < /dev/null &')
             self.resume(job_id)
         except Exception:
-            if job['phase']=='uploading':self.record(job,'upload_failed','Передача не завершена; установка не запускалась.')
+            if job['phase']=='uploading':
+                self.record(job,'upload_failed','Передача не завершена; установка не запускалась.')
+                if pending(job):
+                    try:return_before_apply(self,job,remove_upload=True)
+                    except Exception:self.record(job,'interrupted','Передача не началась, но возврат Bridge требует проверки. Копия на ПК сохранена.')
             raise
-    def install_native(self,job_id,confirmation):
+    def install_native(self,job_id,confirmation,park_bridge=False):
         from native_ota import start
-        return start(self,job_id,confirmation)
+        return start(self,job_id,confirmation,park_bridge=park_bridge)
     def resume(self,job_id):
         job=self.jobs[job_id];require(job['phase'] in ['installing','waiting','recovering','verify_failed','interrupted','error'],'Это задание не ожидает восстановления.')
         if job.get('method')=='native-ota':
@@ -575,6 +584,8 @@ echo RECOVERY_WRITTEN
 '''
         (folder/'recover.sh').write_text(script,encoding='utf-8',newline='\n');adb.put(folder/'recover.sh',stage+'/recover.sh')
         require(b'RECOVERY_WRITTEN' in adb.shell('sh '+stage+'/recover.sh',timeout=60),'Восстановление не подтверждено. Продолжите это же задание.')
+        from bridge_parking import restore as restore_bridge
+        restore_bridge(self,job,adb,adb=True,start=False)
         job['recovery_stage']=stage;job['phase']='recovering';save(folder/'job.json',job)
         adb.shell('sync; reboot',timeout=15)
         self.record(job,'recovering','Контрольная перезагрузка после восстановления')
@@ -603,6 +614,7 @@ echo RECOVERY_WRITTEN
             except Exception:
                 self.record(job,'verify_failed','SSH и Bridge работают; не подтверждены ответы всех помощников. Повторная установка не нужна.')
                 raise WizardError('Не подтверждены ответы всех помощников. Проверьте авторизацию и сеть; прошивка повторно не запускается.')
+            if job.get('bridge_parking',{}).get('state')=='returned':job['bridge_parking']['state']='restored'
             self.record(job,'complete','Прошивка установлена, SSH и установленные модификации восстановлены. OTA выключено. Голос проверьте отдельно.')
             return
         self.record(job,'verify_failed','Восстановление записано, но контрольные проверки не прошли. Продолжите это задание; не прошивайте повторно.')

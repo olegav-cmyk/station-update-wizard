@@ -8,6 +8,17 @@ from initial_setup import InitialSetup,CATALOG
 HOST='192.168.1.20';PC='192.168.1.10';ID='FIXTURE123';TARGET=CATALOG['models']['yandexmini_2']['version']
 
 class InitialSetupTests(unittest.TestCase):
+    def test_xiaomi_restarts_a_reused_http_helper_without_dhcp(self):
+        self.app.settings['router']['type']='xiaomi-stock';self.session['phase']='running';self.live.update(listening=True,dhcp_ready=False)
+        self.root.restart_observation.side_effect=lambda h:self.live.update(dhcp_ready=True)
+        self.flow.prepare(HOST);self.root.restart_observation.assert_called_once_with(HOST);self.router.apply.assert_called_once_with(HOST)
+    def test_xiaomi_helper_without_dhcp_is_not_prepared_or_installable(self):
+        self.app.settings['router']['type']='xiaomi-stock';self.enabled();self.live['dhcp_ready']=False
+        status=self.flow.public()[HOST];self.assertFalse(status['prepared']);self.assertFalse(status['can_install']);self.assertIn('DHCP',status['install_reason'])
+    def test_xiaomi_ready_dhcp_helper_is_reused(self):
+        self.app.settings['router']['type']='xiaomi-stock';self.session['phase']='running';self.live.update(listening=True,dhcp_ready=True)
+        self.router.sessions[HOST]={'status':'configured'}
+        self.flow.prepare(HOST);self.root.restart_observation.assert_not_called();self.root.start.assert_not_called();self.router.apply.assert_not_called()
     def test_ics_consent_is_forwarded_only_on_explicit_request(self):
         self.root.start.side_effect=lambda h,**kw:(self.session.update(phase='running'),self.live.update(listening=True))
         self.flow.prepare(HOST,stop_ics=True);self.root.start.assert_called_once_with(HOST,stop_ics=True)

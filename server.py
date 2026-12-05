@@ -72,7 +72,7 @@ class Application:
             for h,v in list(self.coordinator.devices.items()):devices.setdefault(h,{}).update(v)
             for h,d in devices.items():
                 d.setdefault('thumbnail',thumbnail(d));d.setdefault('suggested_profile',self.configuration.suggest(h,d.get('name','')))
-            snapshot=copy.deepcopy({'version':'0.8.9','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'initial_setup':self.initial_setup.public(),'experimental':self.experimental.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'wifi_account':self.wifi.account.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
+            snapshot=copy.deepcopy({'version':'0.8.10','graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'initial_setup':self.initial_setup.public(),'experimental':self.experimental.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'wifi_account':self.wifi.account.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
             from lifecycle import shutdown_status
             snapshot['close']=shutdown_status(snapshot);return snapshot
     def start(self,body):
@@ -152,14 +152,22 @@ class Application:
                 c.check_adb(host,self.settings['adb']);self.refresh([host]);self.notice='SSH, Root ADB и идентификатор станции подтверждены. Прошивка не запускалась.'
             elif action=='update-station':
                 self.event('stage',{'host':host,'message':'Проверка текущей и предлагаемой версии прошивки…'})
+                park=b.get('park_bridge',False);require(isinstance(park,bool),'Неверная настройка переноса Bridge.')
                 target=b.get('confirmation','');info=c.check_update(host);require(info.get('update',{}).get('hasUpdate') and target==info['update']['version'],'Предложение изменилось. Проверьте новую версию в карточке.')
                 self.event('stage',{'host':host,'message':'Скачивание и проверка подписи пакета на ПК…'})
                 c.download(host);job=c.snapshot(host,self.settings['adb'])
-                if b.get('method','native')=='native':c.install_native(job['id'],target)
-                else:c.install(job['id'],target)
+                method=c.install_native if b.get('method','native')=='native' else c.install
+                if park:method(job['id'],target,park_bridge=True)
+                else:method(job['id'],target)
                 self.refresh([host]);self.notice='Обновление и восстановление завершены. OTA выключено.'
             elif action=='native-install':c.install_native(b['job'],b.get('confirmation',''));self.refresh([c.jobs[b['job']]['host']]);self.notice='Штатное OTA завершено.'
             elif action=='install':c.install(b['job'],b.get('confirmation',''));self.refresh([c.jobs[b['job']]['host']]);self.notice='Установка завершена.'
+            elif action=='return-bridge':
+                from bridge_parking import pending,return_before_apply
+                require(b.get('job') in c.jobs,'Неизвестное задание.')
+                job=c.jobs[b['job']];require(pending(job) and job['phase'] in ['prepared','upload_failed','native_failed','interrupted','error'],'Используйте продолжение штатного восстановления.')
+                return_before_apply(c,job,remove_upload=job.get('method')=='pc-file')
+                c.record(job,'upload_failed' if job.get('method')=='pc-file' else 'native_failed','Bridge возвращён с ПК и проверен. Новая прошивка не применена.');self.refresh([job['host']]);self.notice='Bridge возвращён и проверен.'
             elif action=='resume':c.resume(b['job']);self.refresh([c.jobs[b['job']]['host']]);self.notice='Восстановление завершено.'
             elif action=='install-chatgpt':
                 chat=self.settings['chatgpt'];self.providers.chatgpt(host,b.get('model') or chat['model'],b.get('reasoning') or chat['reasoning']);self.refresh([host]);self.notice='ChatGPT установлен и проверен.'
@@ -308,7 +316,7 @@ def handler(app):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=18976);parser.add_argument('--private',type=Path,default=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'StationUpdateWizard');parser.add_argument('--no-browser',action='store_true');parser.add_argument('--config',type=Path);args=parser.parse_args()
     app=Application(args.private,args.config);server=http.server.ThreadingHTTPServer(('127.0.0.1',args.port),handler(app));url=f'http://127.0.0.1:{server.server_port}/?token={app.token}'
-    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.8.9'})
+    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':'0.8.10'})
     print('Мастер обновления Яндекс Станций\n'+url+'\nВо время прошивки не выключайте компьютер и колонки. Закрытие вкладки не останавливает сервер.',flush=True)
     if not any(j['phase'] in ['installing','waiting','recovering','interrupted','verify_failed'] for j in app.coordinator.jobs.values()):app.start({'action':'discover'})
     if not args.no_browser:

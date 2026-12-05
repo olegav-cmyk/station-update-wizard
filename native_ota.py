@@ -1,6 +1,7 @@
 """Supervise the station's own updater; never replace its server or OTA package."""
 import base64,json,re,shlex,time,subprocess,paramiko
 from pathlib import Path
+import bridge_parking
 from core import Device,ADB,Q,WizardError,require,save,sha,disable_launch,verify_package
 
 FILES=('launch.json','device_ota_update.sh','ota_script.pub','apply_packed_ota')
@@ -77,7 +78,8 @@ def force_check(d):
             if b'quasar_client' in cmd and encoded.encode() in cmd:d.run('kill '+pid)
     finally:out.channel.close()
 
-def start(c,job_id,confirmation):
+def start(c,job_id,confirmation,park_bridge=False):
+    require(isinstance(park_bridge,bool),'Неверная настройка переноса Bridge.')
     require(job_id in c.jobs,'Неизвестное задание.');j=c.jobs[job_id]
     require(j['phase'] in ['prepared','upload_failed','native_failed'],'Сначала подготовьте резервную копию.')
     require(confirmation==j['target'],'Для установки введите полную предлагаемую версию.')
@@ -86,6 +88,7 @@ def start(c,job_id,confirmation):
     if manifest.get('firmware')!=j['before'] or manifest.get('device_id')!=j['device_id']:
         message='Штатное OTA не запускалось: не найден проверенный комплект оригиналов OTA для полной версии '+j['before']+' этой колонки. Резервная копия сохранена; нужны исходные файлы именно этой версии.'
         j['last_error']=message;c.record(j,j['phase'],message);raise WizardError(message)
+    require(not bridge_parking.pending(j),'Сначала верните временно перенесённый Bridge или продолжите это задание.')
     files={n:(f/'native-before'/n).read_bytes() for n in FILES};validate_bundle(files,(f/'launch.before.json').read_bytes())
     require(all(sha(f/'native-before'/n)==manifest['sha256'].get(n) for n in FILES),'Оригиналы OTA повреждены.')
     info=c.check_update(j['host']);require(info['firmware']==j['before'] and info['update'].get('version')==j['target'],'Версия или предложение изменились; подготовьте новое задание.')
@@ -100,32 +103,41 @@ def start(c,job_id,confirmation):
             require(d.read('/data/opt/quasar-bridge/config.json')==(f/'bridge.config.json').read_bytes(),'Настройки изменились; подготовьте новое задание.')
             require(d.run('sha256sum /data/opt/quasar-bridge/app/bin/quasar-bridge').decode().split()[0]==j['bridge_sha256'],'Рабочая версия Bridge изменилась; подготовьте новое задание.')
         require(d.read(Q+'/launch.json')==(f/'launch.before.json').read_bytes(),'Системный запуск изменился; подготовьте новое задание.')
-        d.run('umask 077; mkdir -p '+remote)
-        for n in FILES:d.put(f/'native-before'/n,remote+'/'+n)
-        script=f'''set -eu
-test "$(fw_printenv -n boot_to_recovery)" = 0
-test "$(cat {Q}/version_full)" = {shlex.quote(j['before'])}
-sh -n {remote}/device_ota_update.sh
-sh -n {remote}/apply_packed_ota
-trap 'sync; mount -o remount,ro / || true' EXIT
-mount -o remount,rw /
-cp {remote}/launch.json {Q}/launch.json
-cp {remote}/device_ota_update.sh {Q}/device_ota_update.sh
-cp {remote}/ota_script.pub {Q}/ota_script.pub
-cp {remote}/apply_packed_ota /usr/bin/apply_packed_ota
-chmod 644 {Q}/launch.json {Q}/ota_script.pub
-chmod 755 {Q}/device_ota_update.sh /usr/bin/apply_packed_ota
-sync
-mount -o remount,ro / || true
-echo NATIVE_OTA_ENABLED
-'''
-        (f/'enable-native.sh').write_text(script,encoding='utf-8',newline='\n');d.put(f/'enable-native.sh',remote+'/enable-native.sh')
-        j.update(method='native-ota',remote_stage=remote);c.record(j,'installing','Включение штатного OTA; скачивание выполняет сама колонка.')
-        require(b'NATIVE_OTA_ENABLED' in d.run('sh '+remote+'/enable-native.sh'),'Включение OTA не подтверждено. Продолжите текущее задание.')
-        for n in FILES:
-            target='/usr/bin/apply_packed_ota' if n=='apply_packed_ota' else Q+'/'+n
-            require(d.read(target)==files[n],'Штатные файлы OTA не подтверждены.')
-        d.client.exec_command('nohup sh -c '+shlex.quote('sleep 2; sync; reboot')+' > '+remote+'/reboot.log 2>&1 < /dev/null &')
+        bridge_parking.park_if_needed(c,j,d,proof['bytes'],park_bridge)
+        try:
+            d.run('umask 077; mkdir -p '+remote)
+            for n in FILES:d.put(f/'native-before'/n,remote+'/'+n)
+            script=f'''set -eu
+    test "$(fw_printenv -n boot_to_recovery)" = 0
+    test "$(cat {Q}/version_full)" = {shlex.quote(j['before'])}
+    sh -n {remote}/device_ota_update.sh
+    sh -n {remote}/apply_packed_ota
+    trap 'sync; mount -o remount,ro / || true' EXIT
+    mount -o remount,rw /
+    cp {remote}/launch.json {Q}/launch.json
+    cp {remote}/device_ota_update.sh {Q}/device_ota_update.sh
+    cp {remote}/ota_script.pub {Q}/ota_script.pub
+    cp {remote}/apply_packed_ota /usr/bin/apply_packed_ota
+    chmod 644 {Q}/launch.json {Q}/ota_script.pub
+    chmod 755 {Q}/device_ota_update.sh /usr/bin/apply_packed_ota
+    sync
+    mount -o remount,ro / || true
+    echo NATIVE_OTA_ENABLED
+    '''
+            (f/'enable-native.sh').write_text(script,encoding='utf-8',newline='\n');d.put(f/'enable-native.sh',remote+'/enable-native.sh')
+            j.update(method='native-ota',remote_stage=remote);c.record(j,'installing','Включение штатного OTA; скачивание выполняет сама колонка.')
+            require(b'NATIVE_OTA_ENABLED' in d.run('sh '+remote+'/enable-native.sh'),'Включение OTA не подтверждено. Продолжите текущее задание.')
+            for n in FILES:
+                target='/usr/bin/apply_packed_ota' if n=='apply_packed_ota' else Q+'/'+n
+                require(d.read(target)==files[n],'Штатные файлы OTA не подтверждены.')
+            d.client.exec_command('nohup sh -c '+shlex.quote('sleep 2; sync; reboot')+' > '+remote+'/reboot.log 2>&1 < /dev/null &')
+        except Exception:
+            if bridge_parking.pending(j):
+                try:
+                    bridge_parking.return_before_apply(c,j)
+                    c.record(j,'native_failed','OTA не запущено. Bridge возвращён и проверен; можно повторить установку.')
+                except Exception:c.record(j,'interrupted','Bridge сохранён на ПК; автоматический возврат пока небезопасен. Продолжите это задание.')
+            raise
     monitor(c,job_id)
 
 def stop_before_apply(c,j):
@@ -156,34 +168,45 @@ def stop_before_apply(c,j):
         d.client.exec_command('nohup sh -c '+shlex.quote('sleep 2; sync; reboot')+' > '+remote+'/stop-reboot.log 2>&1 < /dev/null &')
     # Confirm persistent block and RO after reboot before reporting a stopped operation.
     for _ in range(40):
-        time.sleep(3)
+        time.sleep(3);boot_confirmed=False
         try:
             with Device(c.profiles[j['host']]) as d:
                 if d.identity()['firmware']==j['before'] and b'--updatesd' not in d.read(Q+'/launch.json') and b'ubi0:rootfs / ubifs ro,' in d.read('/proc/mounts'):
-                    c.record(j,'native_failed','Штатное OTA остановлено до применения. Частичная загрузка удалена, OTA выключено.');return True
+                    boot_confirmed=True
         except (WizardError,OSError,paramiko.SSHException):pass
+        if boot_confirmed:
+            had_parking=bridge_parking.pending(j)
+            bridge_parking.return_before_apply(c,j)
+            c.record(j,'native_failed','Штатное OTA остановлено до применения. Частичная загрузка удалена, OTA выключено.'+(' Bridge возвращён и проверен.' if had_parking else ''));return True
     raise WizardError('Отключение записано, но перезагрузка не подтверждена. Проверьте устройство; не начинайте новую прошивку.')
 
 def monitor(c,job_id):
     j=c.jobs[job_id];adb=ADB(j['adb'],j['host']);deadline=time.monotonic()+20*60;forced=False;last_force=0
     c.record(j,'waiting','Ожидание штатной загрузки OTA; ПК остаётся включённым до возврата модификаций.')
     while time.monotonic()<deadline:
-        ready=False;abort=False
+        ready=False;abort=False;return_old=False
         try:
             adb.connect();c.assert_adb_identity(adb,j);actual=adb.shell('cat '+Q+'/version_full').decode().strip();flag=adb.shell('fw_printenv -n boot_to_recovery').strip()
             if actual==j['target'] and flag==b'0':ready=True
             elif actual==j['before'] and flag==b'0':
                 with Device(c.profiles[j['host']]) as d:
-                    log=d.read('/data/quasar/daemons_logs/updatesd.log').decode(errors='replace')
-                    (c.jobdir(j)/'updatesd.PRIVATE.log').write_text(log,encoding='utf-8')
-                    progress=re.findall(r'Update download progress - (\d+)%',log)
-                    message='Штатный OTA: '+(progress[-1]+'% скачано' if progress else 'ожидание загрузки')
-                    c.emit('native',{'host':j['host'],'message':message})
-                    state=d.run('df -k /data').decode();free=int(state.splitlines()[-1].split()[3])*1024
-                    abort=free<1024*1024
-                    if not abort and (not forced or time.monotonic()-last_force>360):
-                        force_check(d);forced=True;last_force=time.monotonic()
+                    return_old=bridge_parking.pending(j) and b'--updatesd' not in d.read(Q+'/launch.json')
+                    if not return_old:
+                        log=d.read('/data/quasar/daemons_logs/updatesd.log').decode(errors='replace')
+                        (c.jobdir(j)/'updatesd.PRIVATE.log').write_text(log,encoding='utf-8')
+                        progress=re.findall(r'Update download progress - (\d+)%',log)
+                        message='Штатный OTA: '+(progress[-1]+'% скачано' if progress else 'ожидание загрузки')
+                        c.emit('native',{'host':j['host'],'message':message})
+                        state=d.run('df -k /data').decode();free=int(state.splitlines()[-1].split()[3])*1024
+                        abort=free<1024*1024
+                        if not abort and (not forced or time.monotonic()-last_force>360):
+                            force_check(d);forced=True;last_force=time.monotonic()
         except (OSError,WizardError,paramiko.SSHException,subprocess.TimeoutExpired):pass  # Boot and service restart are expected; no recovery errors are swallowed.
+        if return_old:
+            try:bridge_parking.return_before_apply(c,j)
+            except Exception:
+                c.record(j,'interrupted','Возврат Bridge не подтверждён. Копия на ПК сохранена; продолжите восстановление.');raise
+            c.record(j,'native_failed','OTA не применено. Bridge возвращён и проверен.');return
         if ready:c.recover(j,adb);return
         if abort:
             try:stopped=stop_before_apply(c,j)

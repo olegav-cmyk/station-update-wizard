@@ -1,5 +1,5 @@
 {
-  "version": "0.8.9",
+  "version": "0.8.10",
   "date": "2026-12-05",
   "platforms": [
     "yandexmini_2",
@@ -7,8 +7,8 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 410,
-  "ui_status_regression_checks": 200,
+  "tests_passed": 445,
+  "ui_status_regression_checks": 207,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -131,5 +131,9 @@
   "zte_f680_authenticated_hardware_tested": false,
   "bridge_staging_cleanup_after_verification": true,
   "xiaomi_rd05_identification_fixed": true,
-  "automatic_prior_installer_cleanup_after_bridge": true
+  "automatic_prior_installer_cleanup_after_bridge": true,
+  "bridge_parking_supported": true,
+  "bridge_parking_hardware_tested": false,
+  "root_helper_revision": 6,
+  "xiaomi_http_only_helper_dhcp_restart_fixed": true
 }

@@ -41,11 +41,14 @@ class InitialSetup:
             elif not s.get('factory'):reason='Ожидается запрос заводской прошивки от станции. Завершите настройку в шаге 2. Если уже настроили её, переподключите Wi-Fi без нового заводского сброса.'
             elif not s.get('factory_supported'):reason='Эта заводская прошивка пока не поддержана. Запись заблокирована: '+s['factory']
             elif s.get('streaming'):reason='Идёт передача прошивки. Не отключайте питание.'
+            wants_dhcp=self.app.settings.get('router',{}).get('type') in ['xiaomi-stock','zte-stock']
+            network_ready=not wants_dhcp or bool(s.get('dhcp_ready') and self.app.router_dns.sessions.get(host,{}).get('status')=='configured')
+            if wants_dhcp and s.get('listening') and not network_ready and not done and not s.get('approved_factory') and not s.get('streaming'):reason='Повторите подготовку в шаге 1: нужен локальный сервер с временным DHCP.'
             out[host]={'supported':supported,'platform':platform,'target':version,'pc_ip':self.pc_address(host),
                 'done':done,'manual_dns':bool(self.plans.get(host,{}).get('manual_dns')),'prepare_reason':prepare_reason,'can_prepare':not prepare_reason,
                 'install_reason':reason,'can_install':not reason,'can_finish':bool(s.get('adb_available') and not s.get('streaming') and not done),
                 'can_resume':bool(s.get('approved_factory') and not done),
-                'prepared':bool(s.get('listening') and s.get('helper_current')),'factory':s.get('factory',''),
+                'prepared':bool(s.get('listening') and s.get('helper_current') and network_ready),'factory':s.get('factory',''),
                 'message':self.plans.get(host,{}).get('message',''),'phase':self.plans.get(host,{}).get('phase','idle')}
         return out
     def set(self,host,**values):
@@ -67,8 +70,11 @@ class InitialSetup:
         else:app.rooting.prepare(host,platform,device_id,lan_ip)
         if not Path(app.settings.get('adb','')).is_file():app.install_tools()
         live=app.rooting.public().get(host,{})
-        if not live.get('listening') or not live.get('helper_current'):
-            if app.rooting.sessions[host]['phase']=='running':app.rooting.restart_observation(host)
+        wants_dhcp=app.settings.get('router',{}).get('type') in ['xiaomi-stock','zte-stock']
+        if not live.get('listening') or not live.get('helper_current') or (wants_dhcp and not live.get('dhcp_ready')):
+            if app.rooting.sessions[host]['phase']=='running':
+                if stop_ics:app.rooting.restart_observation(host,stop_ics=True)
+                else:app.rooting.restart_observation(host)
             elif stop_ics:app.rooting.start(host,stop_ics=True)
             else:app.rooting.start(host)
         if not manual_dns:

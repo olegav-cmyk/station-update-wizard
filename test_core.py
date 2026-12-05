@@ -177,6 +177,26 @@ class HttpTests(unittest.TestCase):
         with urllib.request.urlopen(r) as response:self.assertEqual(json.load(response),{'devices':[]})
 
 class RecoveryTests(unittest.TestCase):
+    def test_parked_binary_returns_before_control_reboot_and_finishes_after_checks(self):
+        with tempfile.TemporaryDirectory() as t:
+            c,j,f,native,adb,device=self.scenario(t);j['bridge_parking']={'state':'parked'}
+            def returned(*args,**kw):
+                self.assertEqual(kw,{'adb':True,'start':False});self.assertTrue(any(x.args[0].startswith('sh ') for x in adb.shell.call_args_list));self.assertFalse(any('sync; reboot' in x.args[0] for x in adb.shell.call_args_list));j['bridge_parking']['state']='returned'
+            with patch.object(core,'Device',device),patch.object(core.time,'sleep'),patch.object(c,'verify_services',return_value=[]),patch('bridge_parking.restore',side_effect=returned) as restore:c.recover(j,adb)
+            self.assertEqual(j['phase'],'complete');self.assertEqual(j['bridge_parking']['state'],'restored');self.assertEqual(restore.call_count,1)
+    def test_parked_binary_transfer_failure_prevents_reboot(self):
+        with tempfile.TemporaryDirectory() as t:
+            c,j,f,native,adb,device=self.scenario(t);j['bridge_parking']={'state':'parked'}
+            with patch('bridge_parking.restore',side_effect=core.WizardError('copy-failed')):
+                with self.assertRaisesRegex(core.WizardError,'copy-failed'):c.recover(j,adb)
+            self.assertFalse(any('sync; reboot' in x.args[0] for x in adb.shell.call_args_list))
+    def test_provider_failure_does_not_mark_parking_restored(self):
+        with tempfile.TemporaryDirectory() as t:
+            c,j,f,native,adb,device=self.scenario(t);j['bridge_parking']={'state':'parked'}
+            def returned(*a,**kw):j['bridge_parking']['state']='returned'
+            with patch.object(core,'Device',device),patch.object(core.time,'sleep'),patch.object(c,'verify_services',side_effect=core.WizardError('provider')),patch('bridge_parking.restore',side_effect=returned):
+                with self.assertRaises(core.WizardError):c.recover(j,adb)
+            self.assertEqual(j['phase'],'verify_failed');self.assertEqual(j['bridge_parking']['state'],'returned')
     def scenario(self,root,marker=True):
         c=core.Coordinator(root);job={'id':'offline-test','host':'192.168.1.20','device_id':'FIXTURE','platform':'yandexmini_2','before':'0.376.1.28.4868566943.20261118.306','target':'0.377.1.17.4889504775.20261125.307','bridge_sha256':'abc','created':0}
         folder=c.jobdir(job);folder.mkdir(parents=True);c.profiles[job['host']]={}

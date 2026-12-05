@@ -138,16 +138,25 @@ class RootManager:
         require(not observed.get('streaming'),'Передача прошивки идёт: остановка стенда сейчас запрещена.')
         if hasattr(self.app,'router_dns'):self.app.router_dns.restore_if_active(host)
         s.update(phase='stopped',approved_factory='',message='Стенд остановлен. Верните штатный DNS колонки на роутере.');save(Path(s['directory'])/'session.json',s);(Path(s['directory'])/'stop.request').touch()
-    def restart_observation(self,host):
+    def restart_observation(self,host,stop_ics=False):
         s=self.sessions[host];observed=self.public().get(host,{})
         if getattr(self,'app',None):require(self.app.router_dns.sessions.get(host,{}).get('mode') not in ['xiaomi-stock','zte-stock'] or self.app.router_dns.sessions[host].get('status') not in ['applying','configured','restore_required'],'Сначала верните DHCP роутера кнопкой остановки подготовки, затем подготовьте заново.')
         require(not s.get('approved_factory') and not observed.get('streaming'),'Перезапуск наблюдения запрещён после разрешения прошивки.')
-        folder=Path(s['directory']);(folder/'stop.request').touch()
+        folder=Path(s['directory']);lease=lease_status(folder)
+        stop_ics=stop_ics or lease.get('phase') in ['pending','stopped']
+        (folder/'stop.request').touch()
         for _ in range(100):
             if process_alive(observed.get('pid')) is False:break
             time.sleep(.1)
         else:raise WizardError('Процесс стенда ещё не завершился; второй экземпляр не запускается.')
-        s.update(phase='stopped',approved_factory='');save(folder/'session.json',s);self.start(host)
+        s.update(phase='stopped',approved_factory='');save(folder/'session.json',s)
+        if lease.get('restore_required'):
+            for _ in range(100):
+                if lease_status(folder).get('phase')=='restored':break
+                time.sleep(.2)
+            else:raise WizardError('Дождитесь восстановления ICS или выполните возврат службы перед повторной подготовкой.')
+        if stop_ics:self.start(host,stop_ics=True)
+        else:self.start(host)
     def restore_station_dns(self,host,profile):
         """Keep the helper alive until the station has stopped using its temporary DNS."""
         dns=getattr(self.app,'router_dns',None);s=self.sessions.get(host)

@@ -170,6 +170,13 @@ run("$('router-type').value='openwrt';routerModeFields()");assert.equal(document
 // ZTE has its own web login and password labels; no SSH credentials are implied.
 run("state.settings={router:{type:'zte-stock',address:'192.168.1.1',web_login:'owner'}};settings()");
 assert.equal(document.getElementById('router-type').value,'zte-stock');assert.equal(document.getElementById('router-web-login').value,'owner');assert.equal(document.getElementById('router-web-login-label').hidden,false);assert.match(document.getElementById('router-web-password-label').textContent,/ZTE/);assert.equal(document.getElementById('xiaomi-web-settings').hidden,false);
+// OTA parking is visible, optional, and has a recovery action after interruption.
+run("openUpdate({name:'fixture',host:'192.168.1.20',firmware:'old',bridge:'0.8.2',update:{version:'new'}})");assert.equal(document.getElementById('park-bridge').checked,true);
+run("openUpdate({name:'fixture',host:'192.168.1.20',firmware:'old',update:{version:'new'}})");assert.equal(document.getElementById('park-bridge').checked,false);
+assert.match(actualHTML,/До возврата бинарника голосовые помощники могут быть недоступны/);
+run("const parkingBox=$('station-jobs');parkingBox.replaceChildren();state.busy=false;renderParkingJobs(parkingBox,[{id:'fixture',phase:'prepared',bridge_parking:{state:'parked'}}])");assert.match(document.getElementById('station-jobs').text,/Вернуть Bridge/);assert.equal(document.getElementById('station-jobs').querySelector('button').disabled,false);
+run("parkingBox.replaceChildren();state.busy=true;renderParkingJobs(parkingBox,[{id:'fixture',phase:'interrupted',bridge_parking:{state:'parked'}}])");assert.equal(document.getElementById('station-jobs').querySelector('button').disabled,true);
+run("parkingBox.replaceChildren();state.busy=false;renderParkingJobs(parkingBox,[{id:'fixture',phase:'waiting',bridge_parking:{state:'parked'}}])");assert.equal(document.getElementById('station-jobs').querySelector('button'),null);
 // Idle shutdown stops polling and displays a deliberate completion, not connection loss.
 run("serverMismatch=false;state={close:{allowed:false,reason:'Firmware installation running'}};renderCloseControl()");
 assert.equal(document.getElementById('close-wizard').disabled,true);assert.match(document.getElementById('close-wizard-reason').textContent,/Firmware/);
