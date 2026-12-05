@@ -9,5 +9,5 @@ if (-not $Elevated) {
 }
 $rootFolder=Split-Path -Parent $Session
 Set-Location -LiteralPath $PSScriptRoot
-& $Python (Join-Path $PSScriptRoot 'root_server.py') --session $Session *> (Join-Path $rootFolder 'server.PRIVATE.log')
+& $Python -u (Join-Path $PSScriptRoot 'root_server.py') --session $Session *> (Join-Path $rootFolder 'server.PRIVATE.log')
 exit $LASTEXITCODE

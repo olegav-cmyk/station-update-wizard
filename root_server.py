@@ -4,6 +4,7 @@ from pathlib import Path
 from core import save,require,sha,validate_host
 from rooting import CATALOG,ASSETS
 from root_health import HELPER_REVISION
+from root_diagnostics import record_failure
 
 def request_policy(session,client,path):
     """Pure guard, also exercised without a station or privileged ports."""
@@ -26,12 +27,18 @@ def request_policy(session,client,path):
     if parsed.path.startswith('/ota/') and not session.get('approved_factory'):return 'deny'
     return 'allow'
 
+def check_ports(publish):
+    for port,kind in [(53,socket.SOCK_DGRAM),(80,socket.SOCK_STREAM),(443,socket.SOCK_STREAM)]:
+        publish(startup_stage='проверка привязки порта',startup_port=port,startup_protocol='UDP' if kind==socket.SOCK_DGRAM else 'TCP')
+        with socket.socket(socket.AF_INET,kind) as sock:sock.bind(('0.0.0.0',port))
+
 def run(path):
     path=Path(path);session=json.loads(path.read_text(encoding='utf-8'));validate_host(session['station_ip']);validate_host(session['lan_ip']);from model_adapters import MODELS as EXPERIMENTAL
     require(session['platform'] in (EXPERIMENTAL if session.get('mode')=='adb-only' else CATALOG['models']),'Неизвестная модель Root.')
     kit=Path(session['kit']);root=path.parent;lock=threading.RLock();state={'factory':'','streaming':False,'listening':False,'message':'Запуск стенда','helper_revision':HELPER_REVISION,'heartbeat':time.time()}
     def publish(**data):
         with lock:state.update(data);save(root/'observed.json',state)
+    publish(startup_stage='загрузка проверенных файлов сервера')
     helper=root/'lite-kit-oauth.py';require(sha(helper)==CATALOG['oauth_sha256'],'Изменился OAuth-посредник.')
     spec=importlib.util.spec_from_file_location('pinned_root_oauth',helper);oauth=importlib.util.module_from_spec(spec);spec.loader.exec_module(oauth)
     os.environ['LOCAL_IP']=session['lan_ip'];os.environ['BUILTIN_DNS']='1';os.environ['SYNC_PROXY']='1'
@@ -73,11 +80,12 @@ def run(path):
             result=subprocess.run(args,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
             if not delete and result.returncode:
                 firewall(delete=True);require(False,'Не удалось создать адресное правило брандмауэра.')
-    for port,kind in [(53,socket.SOCK_DGRAM),(80,socket.SOCK_STREAM),(443,socket.SOCK_STREAM)]:
-        with socket.socket(socket.AF_INET,kind) as sock:sock.bind(('0.0.0.0',port))
+    check_ports(publish)
+    publish(startup_stage='настройка адресных правил брандмауэра',startup_port=None,startup_protocol=None)
     firewall();publish(listening=False,pid=os.getpid(),message='Проверка слушающих портов. Запись до подтверждения запрещена.')
     def thread_error(args):
-        publish(listening=False,error_type=args.exc_type.__name__,message='Ошибка сетевого сервера. Проверьте приватный журнал.');(root/'stop.request').touch()
+        details=record_failure(path,args.exc_value,{'startup_stage':'сетевой поток сервера'})
+        publish(**details);(root/'stop.request').touch()
     threading.excepthook=thread_error
     def check_ready():
         for _ in range(60):
@@ -103,6 +111,7 @@ def run(path):
     if os.name=='nt':
         import ctypes
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
+    publish(startup_stage='запуск сетевых слушателей',startup_port=None,startup_protocol=None)
     try:module.main()
     finally:
         firewall(delete=True);publish(listening=False)
@@ -112,4 +121,4 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--session',required=True);args=parser.parse_args()
     try:run(args.session)
     except Exception as error:
-        save(Path(args.session).parent/'observed.json',{'listening':False,'error_type':type(error).__name__,'message':'Стенд не запущен. Проверьте порты, права и приватный журнал.'});raise
+        record_failure(args.session,error);raise

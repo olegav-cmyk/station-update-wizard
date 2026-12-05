@@ -96,7 +96,7 @@ class RootManager:
             state=Path(s['directory'])/'observed.json'
             if state.exists():
                 observed=json.loads(state.read_text(encoding='utf-8'))
-                require(not observed.get('error_type'),'Root-стенд остановился: '+str(observed.get('error_type')))
+                require(not observed.get('error_type'),observed.get('message') or 'Root-стенд остановился: '+str(observed.get('error_type')))
                 if observed.get('listening'):break
             time.sleep(.5)
         else:raise WizardError('Не подтверждён запуск Root-стенда. Проверьте UAC и порты 53/80/443.')
