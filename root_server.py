@@ -4,7 +4,7 @@ from pathlib import Path
 from core import save,require,sha,validate_host
 from rooting import CATALOG,ASSETS
 from root_health import HELPER_REVISION,service_checks
-from root_diagnostics import record_failure
+from root_diagnostics import record_failure,merge_observed
 
 def request_policy(session,client,path):
     """Pure guard, also exercised without a station or privileged ports."""
@@ -37,7 +37,8 @@ def run(path):
     require(session['platform'] in (EXPERIMENTAL if session.get('mode')=='adb-only' else CATALOG['models']),'Неизвестная модель Root.')
     kit=Path(session['kit']);root=path.parent;lock=threading.RLock();state={'factory':'','streaming':False,'listening':False,'message':'Запуск стенда','helper_revision':HELPER_REVISION,'dhcp_requested':bool(session.get('target_dhcp')),'heartbeat':time.time()}
     def publish(**data):
-        with lock:state.update(data);save(root/'observed.json',state)
+        with lock:
+            state.update(merge_observed(state,data));save(root/'observed.json',state)
     publish(startup_stage='загрузка проверенных файлов сервера')
     helper=root/'lite-kit-oauth.py';require(sha(helper)==CATALOG['oauth_sha256'],'Изменился OAuth-посредник.')
     spec=importlib.util.spec_from_file_location('pinned_root_oauth',helper);oauth=importlib.util.module_from_spec(spec);spec.loader.exec_module(oauth)

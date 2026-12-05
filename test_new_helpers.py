@@ -75,6 +75,32 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(accounts.google_project('fixture-access',{}),'fixture-project');body=request.call_args.args[1];self.assertEqual(body['tierId'],'free-tier');self.assertNotIn('cloudaicompanionProject',body)
 
 class BuildTests(unittest.TestCase):
+    def test_same_base_with_old_patch_uses_new_bundle_and_keeps_local_files(self):
+        self.check_selection('0.8.2','a'*40,'old',None)
+    def test_same_current_patch_keeps_verified_local_build(self):
+        self.check_selection('0.8.2','a'*40,'current','local')
+    def test_different_upstream_is_never_silently_downgraded(self):
+        self.check_selection('0.9.0','b'*40,'old','local')
+    def test_different_commit_is_not_assumed_to_be_same_build(self):
+        self.check_selection('0.8.2','b'*40,'old','local')
+    def check_selection(self,version,commit,patch_hash,expected):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);pkg=root/'bridge-builds'/('a'*32)/'package';pkg.mkdir(parents=True);binary=pkg/'quasar-bridge-arm64';binary.write_bytes(b'fixture-binary')
+            bundled=root/'bundle';bundled.mkdir();save(bundled/'manifest.json',{'bridge_version':'0.8.2','upstream_commit':'a'*40,'patch_sha256':'current'})
+            save(pkg/'manifest.json',{'binary_sha256':sha(binary),'bridge_version':version,'upstream_commit':commit,'patch_sha256':patch_hash})
+            save(root/'bridge-builds'/'active.json',{'fixture-device':'a'*32})
+            save(pkg.parent/('tested-'+hashlib.sha256(b'fixture-device').hexdigest()[:16]+'.json'),{'device_id':'fixture-device','binary_sha256':sha(binary),'tests_passed':True})
+            with patch.object(builds,'BUNDLE',bundled):self.assertEqual(builds.selected_package(root,'fixture-device'),pkg if expected else None)
+            self.assertTrue(binary.is_file());self.assertTrue((root/'bridge-builds'/'active.json').is_file())
+    def test_stale_newer_upstream_requires_rebuild_before_device_access(self):
+        import applications
+        with tempfile.TemporaryDirectory() as directory:
+            pkg=Path(directory);save(pkg/'manifest.json',{'bridge_version':'0.9.0','patch_sha256':'old'})
+            app=Mock();app.coordinator.profiles={'192.168.1.20':{'device_id':'fixture-device'}}
+            with patch.object(builds,'selected_package',return_value=pkg),patch.object(applications,'Device',side_effect=AssertionError('must not connect')):
+                with self.assertRaisesRegex(WizardError,'Пересоберите'):applications.update_expert(app,'192.168.1.20')
+    def test_current_bundle_integration_is_accepted(self):
+        builds.require_current_integration(builds.BUNDLE)
     def test_version_ignores_prerelease_formats(self):
         self.assertGreater(builds.semver('v0.10.1'),builds.semver('0.8.2'))
         for tag in ['latest','v0.9.0-beta','../../v1.0.0']:

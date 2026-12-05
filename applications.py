@@ -9,9 +9,11 @@ PACKAGE=Path(__file__).resolve().parent;EXPERT=PACKAGE/'vendor/expert'
 spec=importlib.util.spec_from_file_location('bundled_expert',EXPERT/'wizard_core.py');expert=importlib.util.module_from_spec(spec);spec.loader.exec_module(expert)
 
 def package_for(app,host):
-    from bridge_build import selected_package
+    from bridge_build import selected_package,require_current_integration
     if app.coordinator.profiles.get(host,{}).get('experimental_adapter')=='mango':return PACKAGE/'vendor/armv7'
-    return selected_package(app.private,app.coordinator.profiles.get(host,{}).get('device_id')) or EXPERT
+    selected=selected_package(app.private,app.coordinator.profiles.get(host,{}).get('device_id'))
+    if selected:require_current_integration(selected)
+    return selected or EXPERT
 
 def configure_chat(config,model,reasoning):
     require(re.fullmatch(r'[A-Za-z0-9_.:-]{1,100}',model),'Некорректное имя модели.')
@@ -54,7 +56,11 @@ def install_act_support(app,host,mode,package_override=None):
     require(mode in ['expert','act',None],'Неизвестный режим.')
     c=app.coordinator;require(host in c.profiles,'Сохраните подключение.')
     require(not any(j.get('host')==host and j.get('phase') in ['installing','waiting','recovering','interrupted','verify_failed','error'] for j in c.jobs.values()),'Сначала завершите обновление или восстановление.')
-    package=Path(package_override) if package_override else package_for(app,host);manifest=json.loads((package/'manifest.json').read_text(encoding='utf-8'));binary=package/manifest.get('binary','quasar-bridge-arm64')
+    package=Path(package_override) if package_override else package_for(app,host)
+    if package_override:
+        from bridge_build import require_current_integration
+        require_current_integration(package)
+    manifest=json.loads((package/'manifest.json').read_text(encoding='utf-8'));binary=package/manifest.get('binary','quasar-bridge-arm64')
     require(manifest.get('act_support_revision')==1 and sha(binary)==manifest['binary_sha256'],'В комплекте нет проверенной сборки Действуй.')
     folder=app.private/'application-backups'/('act-'+uuid.uuid4().hex);stage='/data/opt/quasar-bridge/act-upgrade-'+folder.name[4:];folder.mkdir(parents=True)
     with Device(c.profiles[host]) as d:
@@ -122,6 +128,7 @@ echo ACT_SUPPORT_READY
 
 def update_expert(app,host):
     require(host in app.coordinator.profiles,'Сохраните подключение.')
+    package_for(app,host)
     with Device(app.coordinator.profiles[host]) as d:
         env=d.read('/data/opt/quasar-bridge/runtime.env').decode()
     modes=re.findall(r'^\s*(?:export\s+)?QUASAR_EXPERT_MODE=(expert|act)\s*$',env,re.M)

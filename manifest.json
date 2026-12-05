@@ -1,5 +1,5 @@
 {
-  "version": "0.8.13",
+  "version": "0.8.14",
   "date": "2026-12-05",
   "platforms": [
     "yandexmini_2",
@@ -7,7 +7,7 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 473,
+  "tests_passed": 481,
   "ui_status_regression_checks": 231,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
@@ -134,7 +134,7 @@
   "automatic_prior_installer_cleanup_after_bridge": true,
   "bridge_parking_supported": true,
   "bridge_parking_hardware_tested": true,
-  "root_helper_revision": 7,
+  "root_helper_revision": 8,
   "xiaomi_http_only_helper_dhcp_restart_fixed": true,
   "bridge_parking_verified_models": [
     "YNDX-00020",
@@ -154,10 +154,18 @@
     "named"
   ],
   "expert_chat_live_context_verified": true,
-  "expert_chat_voice_owner_verified": false,
+  "expert_chat_voice_owner_verified": true,
   "expert_chat_armv7_hardware_tested": false,
   "adb_bridge_config_sha256_verification": true,
   "initial_prepare_primary_button": true,
   "root_start_waits_live_dns_dhcp": true,
-  "root_health_component_diagnostics": true
+  "root_health_component_diagnostics": true,
+  "expert_chat_voice_owner_verified_models": [
+    "YNDX-00020",
+    "YNDX-00021",
+    "YNDX-00051"
+  ],
+  "bridge_local_package_revision_checked": true,
+  "root_shutdown_preserves_first_failure": true,
+  "smartphone_hotspot_implemented": false
 }

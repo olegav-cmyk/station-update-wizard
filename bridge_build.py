@@ -37,8 +37,18 @@ def selected_package(private,device_id):
     try:
         candidate=json.loads(index.read_text(encoding='utf-8')).get(device_id);require(re.fullmatch(r'[0-9a-f]{32}',candidate or ''),'')
         folder=root/candidate;pkg=folder/'package';m=json.loads((pkg/'manifest.json').read_text(encoding='utf-8'));proof=json.loads((folder/('tested-'+hashlib.sha256(device_id.encode()).hexdigest()[:16]+'.json')).read_text(encoding='utf-8'))
-        require(proof.get('device_id')==device_id and proof.get('binary_sha256')==m['binary_sha256'] and proof.get('tests_passed') and sha(pkg/'quasar-bridge-arm64')==m['binary_sha256'],'');return pkg
+        require(proof.get('device_id')==device_id and proof.get('binary_sha256')==m['binary_sha256'] and proof.get('tests_passed') and sha(pkg/'quasar-bridge-arm64')==m['binary_sha256'],'')
+        bundled=json.loads((BUNDLE/'manifest.json').read_text(encoding='utf-8'))
+        same_base=all(m.get(key) and m[key]==bundled.get(key) for key in ['bridge_version','upstream_commit'])
+        if same_base and m.get('patch_sha256')!=bundled.get('patch_sha256'):return None
+        return pkg
     except Exception:return None
+
+def require_current_integration(package):
+    manifest=json.loads((Path(package)/'manifest.json').read_text(encoding='utf-8'))
+    bundled=json.loads((BUNDLE/'manifest.json').read_text(encoding='utf-8'))
+    require(manifest.get('patch_sha256')==bundled.get('patch_sha256') and all(isinstance(manifest.get(key),int) and manifest[key]>=bundled.get(key,0) for key in ['act_support_revision','api_providers_revision','expert_chat_revision']),
+            'Выбранная локальная сборка Bridge содержит прежние дополнения. Пересоберите её текущим мастером и выполните проверку сборки на станции. Автоматическая замена другой версии upstream не выполняется.')
 
 class BridgeBuilder:
     def __init__(self,app):

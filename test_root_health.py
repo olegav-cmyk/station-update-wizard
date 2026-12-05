@@ -8,7 +8,7 @@ from core import WizardError
 
 class HealthTests(unittest.TestCase):
     def ready_manager(self,tmp,states):
-        m=object.__new__(RootManager);m.sessions={'host':{'directory':tmp,'phase':'prepared','target_dhcp':{'pc':'192.168.1.10'}}};m.public=Mock(side_effect=[{'host':s} for s in states]);(Path(tmp)/'observed.json').write_text('{"listening":true,"helper_revision":7}');return m
+        m=object.__new__(RootManager);m.sessions={'host':{'directory':tmp,'phase':'prepared','target_dhcp':{'pc':'192.168.1.10'}}};m.public=Mock(side_effect=[{'host':s} for s in states]);(Path(tmp)/'observed.json').write_text(json.dumps({'listening':True,'helper_revision':h.HELPER_REVISION}));return m
     def test_waits_for_dns_even_when_http_and_dhcp_already_started(self):
         with tempfile.TemporaryDirectory() as tmp:
             first={'listening':False,'dhcp_ready':True,'helper_current':True,'message':'DNS UDP 53 ещё запускается'};second={**first,'listening':True};m=self.ready_manager(tmp,[first,second])
@@ -86,7 +86,7 @@ class HealthTests(unittest.TestCase):
     def test_heartbeat_is_not_a_changing_ui_field(self):
         with tempfile.TemporaryDirectory() as tmp:
             m=object.__new__(RootManager);m.sessions={'192.168.1.20':{'directory':tmp,'lan_ip':'192.168.1.10','phase':'running'}}
-            (Path(tmp)/'observed.json').write_text('{"listening":true,"pid":123,"heartbeat":100,"helper_revision":7}')
+            (Path(tmp)/'observed.json').write_text(json.dumps({'listening':True,'pid':123,'heartbeat':100,'helper_revision':h.HELPER_REVISION}))
             with patch('rooting.assess',return_value={'listening':True}),patch('rooting.reachable',return_value=False):result=m.public()['192.168.1.20']
             self.assertNotIn('heartbeat',result);self.assertTrue(result['helper_current']);self.assertFalse(result['adb_available'])
 

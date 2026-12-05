@@ -1,7 +1,7 @@
 """Live process and socket checks; an old observed.json is never readiness proof."""
 import os,socket,time
 
-HELPER_REVISION=7
+HELPER_REVISION=8
 
 def process_alive(pid,observed_mtime=None):
     if not isinstance(pid,int) or pid<=0:return False

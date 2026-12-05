@@ -114,8 +114,9 @@ def update_application(app,host,application):
         return update(app,host,application)
     if application=='ssh' and not app.coordinator.devices.get(host,{}).get('ssh_connected',True):return app.rooting.finish(host)
     if application in ['ssh','amnezia']:return update_support(app,host,application)
-    from applications import install_act_support,expert
+    from applications import install_act_support,expert,package_for
     require(host in app.coordinator.profiles,'Сначала сохраните подключение.')
+    package_for(app,host)
     with Device(app.coordinator.profiles[host]) as d:
         if application=='chatgpt':require(d.run('test -s /data/opt/quasar-bridge/chatgpt-auth.json && echo yes').strip()==b'yes','Сначала установите ChatGPT.')
         present=d.run('if test -s /data/opt/alice-expert/auth.json && test -s /data/opt/alice-expert/session.json; then echo yes; fi').strip()==b'yes'

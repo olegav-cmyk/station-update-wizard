@@ -4,6 +4,14 @@ from pathlib import Path
 from core import save
 from windows_ics import port_conflicts
 
+def merge_observed(previous,updates):
+    result={**previous,**updates}
+    if previous.get('error_type'):
+        for key in ['error_type','error_code','error_code_kind','message','startup_stage','startup_port','startup_protocol','port_conflicts','ics_conflict']:
+            if key in previous:result[key]=previous[key]
+        result['listening']=False
+    return result
+
 def failure_details(error,context=None):
     context=context or {};winerror=getattr(error,'winerror',None);errno=getattr(error,'errno',None)
     code=winerror if isinstance(winerror,int) else errno if isinstance(errno,int) else None

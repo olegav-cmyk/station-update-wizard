@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock,patch
 from types import SimpleNamespace
 from core import WizardError
-from root_diagnostics import failure_details,record_failure
+from root_diagnostics import failure_details,record_failure,merge_observed
 from root_server import check_ports
 from rooting import RootManager,CATALOG
 
@@ -12,6 +12,14 @@ def windows_error(code):
     error=OSError('private diagnostic detail');error.winerror=code;return error
 
 class RootDiagnosticsTests(unittest.TestCase):
+    def test_shutdown_and_heartbeat_preserve_first_failure(self):
+        first=failure_details(windows_error(10048),{'startup_stage':'bind','startup_protocol':'UDP','startup_port':53})
+        stopped=merge_observed(first,{'listening':False,'message':'Стенд остановлен. Верните обычный DNS.','heartbeat':123})
+        heartbeat=merge_observed(stopped,{'listening':True,'heartbeat':456})
+        self.assertEqual(heartbeat['message'],first['message']);self.assertEqual(heartbeat['heartbeat'],456);self.assertFalse(heartbeat['listening'])
+        self.assertEqual(merge_observed(heartbeat,failure_details(RuntimeError('cleanup')))['error_code'],10048)
+    def test_normal_stop_keeps_its_message_without_error(self):
+        self.assertEqual(merge_observed({'listening':True},{'listening':False,'message':'stopped'}),{'listening':False,'message':'stopped'})
     def setUp(self):
         guard=patch("root_diagnostics.port_conflicts",return_value=[]);guard.start();self.addCleanup(guard.stop)
     def test_address_in_use_has_windows_code_and_exact_port(self):
