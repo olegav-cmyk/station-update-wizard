@@ -43,7 +43,10 @@ class Configuration:
             if key=='adb':self.data[key]=str(data[key]);continue
             require(isinstance(data[key],dict),'Неверная секция конфигурации: '+key)
             incoming=copy.deepcopy(data[key])
-            if key=='router' and 'password' in incoming:incoming['password_protected']=protect(str(incoming.pop('password')))
+            if key=='router':
+                if 'password' in incoming:incoming['password_protected']=protect(str(incoming.pop('password')))
+                if 'web_password' in incoming:incoming['web_password_protected']=protect(str(incoming.pop('web_password')))
+                require(incoming.get('type','openwrt') in ['openwrt','xiaomi-stock'],'Неизвестный тип роутера.')
             if key=='profiles':
                 for host,p in incoming.items():
                     validate_host(host);require(isinstance(p,dict),'Неверный профиль.');incoming[host]={k:v for k,v in p.items() if k in ['name','host','port','username','key','known_hosts','alias','device_id','model_id','wifi_mac','experimental_adapter','experimental_consent']};incoming[host]['host']=host
@@ -61,9 +64,9 @@ class Configuration:
             who=subprocess.check_output(['whoami'],text=True).strip();r=subprocess.run(['icacls',str(self.path),'/inheritance:r','/grant:r',who+':F'],capture_output=True);require(r.returncode==0,'Не удалось защитить файл конфигурации Windows ACL.')
         else:self.path.chmod(0o600)
     def public(self):
-        result=copy.deepcopy(self.data);r=result['router'];r['password_saved']=bool(r.pop('password_protected',''));return result
+        result=copy.deepcopy(self.data);r=result['router'];r['password_saved']=bool(r.pop('password_protected',''));r['web_password_saved']=bool(r.pop('web_password_protected',''));return result
     def export(self):
-        result=self.public();result['router'].pop('password_saved',None);return result
+        result=self.public();result['router'].pop('password_saved',None);result['router'].pop('web_password_saved',None);return result
     def autofill(self):
         defaults=self.data['default_ssh'];ssh=Path.home()/'.ssh'
         for key,path in [('key',ssh/'id_ed25519'),('known_hosts',ssh/'known_hosts')]:

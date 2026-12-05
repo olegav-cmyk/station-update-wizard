@@ -25,9 +25,9 @@ def record_failure(session_path,error,context=None):
     details=failure_details(error,context or previous)
     if details['error_code'] in [10048,10013,98,13] and details['startup_port']:
         owners=port_conflicts();details['port_conflicts']=owners
-        details['ics_conflict']=any(x.get('ics') is True and x.get('protocol')=='UDP' and x.get('port')==53 for x in owners)
+        details['ics_conflict']=any(x.get('ics') is True and x.get('protocol')=='UDP' and x.get('port') in [53,67] for x in owners)
         if details['ics_conflict']:
-            details['message']+=' UDP 53 занимает SharedAccess (ICS). Можно временно остановить ICS отдельной кнопкой; раздача интернета с ПК прервётся.'
+            details['message']+=' DNS/DHCP-порт занимает SharedAccess (ICS). Можно временно остановить ICS отдельной кнопкой; раздача интернета с ПК прервётся.'
     # A cleanup error must not replace the original startup failure.
     result={**previous,**details} if not previous.get('error_type') else {**previous,'listening':False}
     try:

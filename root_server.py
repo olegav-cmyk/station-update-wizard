@@ -27,8 +27,8 @@ def request_policy(session,client,path):
     if parsed.path.startswith('/ota/') and not session.get('approved_factory'):return 'deny'
     return 'allow'
 
-def check_ports(publish):
-    for port,kind in [(53,socket.SOCK_DGRAM),(80,socket.SOCK_STREAM),(443,socket.SOCK_STREAM)]:
+def check_ports(publish,dhcp=False):
+    for port,kind in [(53,socket.SOCK_DGRAM),(80,socket.SOCK_STREAM),(443,socket.SOCK_STREAM)]+([(67,socket.SOCK_DGRAM)] if dhcp else []):
         publish(startup_stage='проверка привязки порта',startup_port=port,startup_protocol='UDP' if kind==socket.SOCK_DGRAM else 'TCP')
         with socket.socket(socket.AF_INET,kind) as sock:sock.bind(('0.0.0.0',port))
 
@@ -74,19 +74,24 @@ def run(path):
     rule='StationWizardRoot-'+session['session_id']
     def firewall(delete=False):
         if os.name!='nt':return
-        for proto,ports in [('TCP','53,80,443'),('UDP','53')]:
-            args=['netsh','advfirewall','firewall',('delete' if delete else 'add'),'rule','name='+rule+'-'+proto]
-            if not delete:args+=['dir=in','action=allow','protocol='+proto,'localport='+ports,'localip='+session['lan_ip'],'remoteip='+session['station_ip'],'profile=any']
+        for label,proto,ports in [('TCP','TCP','53,80,443'),('UDP','UDP','53')]+([('DHCP','UDP','67')] if session.get('target_dhcp') else []):
+            args=['netsh','advfirewall','firewall',('delete' if delete else 'add'),'rule','name='+rule+'-'+label]
+            if not delete:args+=['dir=in','action=allow','protocol='+proto,'localport='+ports,'localip='+('any' if label=='DHCP' else session['lan_ip']),'remoteip='+('any' if label=='DHCP' else session['station_ip']),'profile=any']
             result=subprocess.run(args,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
             if not delete and result.returncode:
                 firewall(delete=True);require(False,'Не удалось создать адресное правило брандмауэра.')
-    check_ports(publish)
+    check_ports(publish,bool(session.get("target_dhcp")))
     publish(startup_stage='настройка адресных правил брандмауэра',startup_port=None,startup_protocol=None)
     firewall();publish(listening=False,pid=os.getpid(),message='Проверка слушающих портов. Запись до подтверждения запрещена.')
     def thread_error(args):
         details=record_failure(path,args.exc_value,{'startup_stage':'сетевой поток сервера'})
         publish(**details);(root/'stop.request').touch()
     threading.excepthook=thread_error
+    if session.get('target_dhcp'):
+        publish(startup_stage='запуск временного DHCP',startup_port=67,startup_protocol='UDP')
+        from target_dhcp import start as start_dhcp
+        try:start_dhcp(path,publish)
+        except Exception:firewall(delete=True);raise
     def check_ready():
         for _ in range(60):
             if state.get('error_type'):return

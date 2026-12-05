@@ -162,6 +162,11 @@ run("action=savedIcsAction;selectedHost='192.168.1.20';icsBox.replaceChildren();
 assert.equal(document.getElementById('setup-prepare-actions').querySelector('button').disabled,true);
 run("icsBox.replaceChildren();renderIcsActions(icsBox,{ics:{restore_required:true,message:'Restore pending'},listening:false})");assert.equal(document.getElementById('setup-prepare-actions').querySelector('button').disabled,false);
 assert.match(actualHTML,/раздача интернета временно отключится/);assert.match(actualHTML,/id="ics-confirm-ack" type="checkbox" required/);
+// Stock Xiaomi has a separate, clearly named web password and explicit DHCP consent.
+run("state.settings={router:{type:'xiaomi-stock',address:'192.168.31.1',web_password_saved:true}};settings()");
+assert.equal(document.getElementById('router-type').value,'xiaomi-stock');assert.equal(document.getElementById('xiaomi-web-settings').hidden,false);assert.match(document.getElementById('web-password-status').textContent,/сохранён/);assert.equal(document.getElementById('router-web-password').value,'');
+assert.match(actualHTML,/Пароль администратора веб-интерфейса Xiaomi/);assert.match(actualHTML,/другие устройства не смогут получить или продлить адрес/);assert.match(actualHTML,/id="xiaomi-dhcp-ack" type="checkbox"/);
+run("$('router-type').value='openwrt';routerModeFields()");assert.equal(document.getElementById('xiaomi-web-settings').hidden,true);
 // Idle shutdown stops polling and displays a deliberate completion, not connection loss.
 run("serverMismatch=false;state={close:{allowed:false,reason:'Firmware installation running'}};renderCloseControl()");
 assert.equal(document.getElementById('close-wizard').disabled,true);assert.match(document.getElementById('close-wizard-reason').textContent,/Firmware/);

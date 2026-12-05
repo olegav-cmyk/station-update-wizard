@@ -18,6 +18,7 @@
   "SHA256SUMS.txt",
   "THIRD_PARTY_NOTICES.md",
   "VERIFICATION.md",
+  "XIAOMI_ROUTER.md",
   "amnezia_install.py",
   "api_install.py",
   "app_install.py",
@@ -61,11 +62,13 @@
   "root_health.py",
   "root_server.py",
   "rooting.py",
+  "router_dns.py",
   "run-wizard.cmd",
   "run-wizard.ps1",
   "server.py",
   "setup_account.py",
   "start-root.ps1",
+  "target_dhcp.py",
   "test_act.py",
   "test_adb_preflight.py",
   "test_app_updates.py",
@@ -91,6 +94,7 @@
   "test_ui.js",
   "test_wifi_pairing.py",
   "test_windows_ics.py",
+  "test_xiaomi_router.py",
   "tools/build_armv7.py",
   "tools/package_release.py",
   "vendor/amnezia/LICENSE-AmneziaWG",
@@ -135,5 +139,6 @@
   "web/assets/station2.png",
   "web/index.html",
   "wifi_pairing.py",
-  "windows_ics.py"
+  "windows_ics.py",
+  "xiaomi_router.py"
 ]

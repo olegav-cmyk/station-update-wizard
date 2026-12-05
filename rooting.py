@@ -94,8 +94,9 @@ class RootManager:
             from model_adapters import MODELS as EXPERIMENTAL
             require(s['platform'] in EXPERIMENTAL and not s.get('approved_factory'),'Неверная сессия ADB без прошивки.')
         else:require(sha(fw)==CATALOG['models'][s['platform']]['sha256'],'Образ Root изменился. Повторно подготовьте его.')
+        if getattr(self,'app',None) and hasattr(self.app.router_dns,'plan_helper'):self.app.router_dns.plan_helper(host)
         s['approved_factory']='';save(folder/'session.json',s)
-        for old in ['stop.request','observed.json','launcher-error.json']:(folder/old).unlink(missing_ok=True)
+        for old in ['stop.request','observed.json','launcher-error.json','dhcp-stop.request']:(folder/old).unlink(missing_ok=True)
         # Fixed helper and a private JSON path; no credentials are put on the command line.
         ps=PACKAGE/'start-root.ps1';args=['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(ps),'-Python',sys.executable,'-Session',str(Path(s['directory'])/'session.json')]
         if stop_ics:args.append('-StopICS')
@@ -139,6 +140,7 @@ class RootManager:
         s.update(phase='stopped',approved_factory='',message='Стенд остановлен. Верните штатный DNS колонки на роутере.');save(Path(s['directory'])/'session.json',s);(Path(s['directory'])/'stop.request').touch()
     def restart_observation(self,host):
         s=self.sessions[host];observed=self.public().get(host,{})
+        if getattr(self,'app',None):require(self.app.router_dns.sessions.get(host,{}).get('mode')!='xiaomi-stock' or self.app.router_dns.sessions[host].get('status') not in ['applying','configured','restore_required'],'Сначала верните DHCP Xiaomi кнопкой остановки подготовки, затем подготовьте заново.')
         require(not s.get('approved_factory') and not observed.get('streaming'),'Перезапуск наблюдения запрещён после разрешения прошивки.')
         folder=Path(s['directory']);(folder/'stop.request').touch()
         for _ in range(100):

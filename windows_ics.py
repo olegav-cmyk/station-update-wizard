@@ -8,7 +8,7 @@ def port_conflicts():
     script="""[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
 $ErrorActionPreference='Stop'
 $ics=Get-CimInstance Win32_Service -Filter "Name='SharedAccess'"
-$rows=@(foreach($spec in @(@('UDP',53),@('TCP',80),@('TCP',443))) {
+$rows=@(foreach($spec in @(@('UDP',53),@('UDP',67),@('TCP',80),@('TCP',443))) {
  $items=if($spec[0] -eq 'UDP') {@(Get-NetUDPEndpoint -LocalPort $spec[1] -ErrorAction SilentlyContinue)} else {@(Get-NetTCPConnection -LocalPort $spec[1] -State Listen -ErrorAction SilentlyContinue)}
  foreach($item in $items) {
   $owner=Get-Process -Id $item.OwningProcess -ErrorAction SilentlyContinue

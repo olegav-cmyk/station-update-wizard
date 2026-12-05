@@ -13,7 +13,9 @@
     "port": 22,
     "lan_interface": "lan",
     "key": "",
-    "known_hosts": "%USERPROFILE%/.ssh/known_hosts"
+    "known_hosts": "%USERPROFILE%/.ssh/known_hosts",
+    "type": "openwrt",
+    "web_password": ""
   },
   "chatgpt": {
     "model": "gpt-6-luna",

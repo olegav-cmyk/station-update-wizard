@@ -33,10 +33,10 @@ function Suspend-IcsLease {
         if ($old.phase -ne 'restored') { throw 'Restore previous ICS lease first' }
     }
     $svc=Get-CimInstance Win32_Service -Filter "Name='SharedAccess'" -ErrorAction Stop
-    $endpoints=@(Get-NetUDPEndpoint -LocalPort 53 -ErrorAction SilentlyContinue)
-    # Only stop a running SharedAccess which demonstrably owns UDP 53.
+    $endpoints=@(Get-NetUDPEndpoint -LocalPort 53,67 -ErrorAction SilentlyContinue)
+    # Only stop a running SharedAccess which demonstrably owns UDP 53/67.
     if ($svc.State -ne 'Running' -or $svc.ProcessId -le 0 -or !($endpoints | Where-Object {$_.OwningProcess -eq $svc.ProcessId})) {
-        throw 'SharedAccess no longer owns UDP 53. Repeat port diagnostics.'
+        throw 'SharedAccess no longer owns UDP 53/67. Repeat port diagnostics.'
     }
     $script:icsLease=[ordered]@{phase='pending';originally_running=$true;owner_pid=$PID}
     Save-IcsLease 'pending'

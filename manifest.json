@@ -1,5 +1,5 @@
 {
-  "version": "0.8.6",
+  "version": "0.8.7",
   "date": "2026-12-05",
   "platforms": [
     "yandexmini_2",
@@ -7,8 +7,8 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 353,
-  "ui_status_regression_checks": 187,
+  "tests_passed": 385,
+  "ui_status_regression_checks": 195,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -123,5 +123,8 @@
   "root_startup_diagnostics_revision": 1,
   "root_ics_consent_restore": true,
   "root_ics_service_mock_tests_passed": true,
-  "root_ics_tester_hardware_verified": false
+  "root_ics_tester_hardware_verified": false,
+  "xiaomi_stock_router_experimental": true,
+  "xiaomi_router_hardware_tested": false,
+  "target_only_temporary_dhcp": true
 }
