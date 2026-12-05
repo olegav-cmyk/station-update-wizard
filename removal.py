@@ -6,7 +6,7 @@ from core import Device,Q,WizardError,require,save,sha,canonical_paths
 BRIDGE='/data/opt/quasar-bridge'
 CONTROL='sh '+BRIDGE+'/app/control.sh'
 APPS={
- 'chatgpt':{'name':'ChatGPT','paths':[BRIDGE+'/chatgpt-auth.json',BRIDGE+'/chatgpt-auth.json.lock'],'rule':'ask_chat','prefix':'спроси у чата'},
+ 'chatgpt':{'name':'ChatGPT','paths':[BRIDGE+'/chatgpt-auth.json',BRIDGE+'/chatgpt-auth.json.lock',BRIDGE+'/chatgpt-chats'],'rule':'ask_chat','prefix':'спроси у чата'},
  'expert':{'name':'Алиса-Эксперт','paths':['/data/opt/alice-expert'],'rule':'ask_expert','prefix':'спроси у эксперта'},
  'amnezia':{'name':'AmneziaWG','paths':['/data/opt/amneziawg','/etc/init.d/S95amneziawg-chatgpt']},
 }

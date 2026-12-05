@@ -4,6 +4,9 @@ from unittest.mock import Mock,patch
 import core,cleanup
 
 class CleanupTests(unittest.TestCase):
+    def test_chatgpt_history_is_not_an_installer_or_cleanup_candidate(self):
+        for path in ['/data/opt/quasar-bridge/chatgpt-chats/'+('a'*64)+'.json','/data/opt/quasar-bridge/chatgpt-chats/.chatgpt-chat-fixture']:
+            self.assertIsNone(cleanup.category(path,self.info(),[]))
     def test_many_installer_files_use_bounded_dropbear_requests(self):
         paths=['/data/opt/wizard-app-'+format(i,'032x')+'/package/bin/quasar-bridge' for i in range(20)]
         d=Mock();d.run.return_value=b'';cleanup.preview(d,self.info(),[],paths)

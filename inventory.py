@@ -56,6 +56,7 @@ def read_device(d,info,jobs=None,private=None):
     matched=next((m for m in [target_manifest,manifest] if digest and m['binary_sha256']==digest[0]),None)
     info['act_supported']=bool(matched and matched.get('act_support_revision')==1)
     info['expert_chat_supported']=bool(matched and matched.get('expert_chat_revision')==1)
+    info['chatgpt_chat_supported']=bool(matched and matched.get('chatgpt_chat_revision')==1)
     info['expert_chat_settings']=read_json(d,'/data/opt/alice-expert/chats-settings.json') or {'mode':'station'}
     info['expert_integration_version']=matched.get('package_version') if matched else None
     info['expert_update_available']=bool(digest and digest[0]!=target_manifest['binary_sha256'])

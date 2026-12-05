@@ -42,6 +42,8 @@ assert.equal(document.getElementById('root-details').hidden,false);assert.match(
 run("state.wifi_sessions={[selectedHost]:{status:'already_connected',message:'Actual identity verified'}};renderWifi(device())");assert.match(document.getElementById('wifi-status').text,/Actual identity verified/);assert.match(document.getElementById('wifi-status').className,/success/);
 run("state.wifi_sessions[selectedHost]={status:'not_found',message:'Not verified'};renderWifi(device())");assert.doesNotMatch(document.getElementById('wifi-status').className,/success/);
 // An absent application has Install, including the newly added assistants.
+assert.match(document.getElementById('chatgpt-actions').text,/обновите ChatGPT/);
+run("state.devices[0].chatgpt_chat_supported=true;dialogHash='';renderStation()");assert.match(document.getElementById('chatgpt-actions').text,/продолжается автоматически/);assert.match(document.getElementById('chatgpt-actions').text,/забудь этот чат/);
 run("state.devices[0].programs=[];state.devices[0].additional_programs=[];state.devices[0].bridge='';state.devices[0].ssh_installed=false;dialogHash='';renderStation()");
 for(const id of ['chatgpt-actions','expert-actions','amnezia-actions','bridge-actions','ssh-actions','deepseek-actions','gemini-actions']){assert.match(document.getElementById(id).text,/Установить/);assert.doesNotMatch(document.getElementById(id).text,/Обновить/)}
 run("state.devices[0].programs=[{id:'deepseek',installed:true,authorized:true},{id:'gemini',installed:true,authorized:true}];renderAPIProviders(device())");

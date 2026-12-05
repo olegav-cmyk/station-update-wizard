@@ -17,7 +17,7 @@ def package(binary,output,go_version,test_binary,host_tested=False):
    value=data if item.name=='bin/quasar-bridge' else b'armv7\n' if item.name=='ARCH' else source.extractfile(original).read() if original.isfile() else None
    if value is not None:item.size=len(value);dest.addfile(item,io.BytesIO(value))
    else:dest.addfile(item)
- manifest.update(modified='2026-12-04',package_version='0.2.2-armv7',architecture='linux-armv7',binary='quasar-bridge-armv7',archive='bridge-armv7.tar.gz',binary_sha256=digest(output/'quasar-bridge-armv7'),install_archive_sha256=digest(target),source_archive='../expert/corresponding-source.zip',hardware_tested=False,host_fixture_tests_passed=True)
+ manifest.update(modified=manifest.get('modified','2026-12-05'),package_version=manifest['package_version']+'-armv7',architecture='linux-armv7',binary='quasar-bridge-armv7',archive='bridge-armv7.tar.gz',binary_sha256=digest(output/'quasar-bridge-armv7'),install_archive_sha256=digest(target),source_archive='../expert/corresponding-source.zip',hardware_tested=False,host_fixture_tests_passed=True)
  test_data=Path(test_binary).read_bytes();test_archive=output/'provider-tests-armv7.gz'
  with test_archive.open('wb') as raw,gzip.GzipFile(fileobj=raw,mode='wb',filename='',mtime=0) as compressed:compressed.write(test_data)
  manifest.update(host_fixture_tests_passed=host_tested,test_fixture='provider-tests-armv7.gz',test_fixture_sha256=digest(test_archive),test_binary_sha256=hashlib.sha256(test_data).hexdigest(),test_binary_bytes=len(test_data),test_fixture_compiled=True)
@@ -43,7 +43,7 @@ def build(go,cache=None):
   for key in ['GOOS','GOARCH','GOARM']:native.pop(key,None)
   host_tested=False
   if os.name!='nt':
-   subprocess.run([str(go),'test','-trimpath','-mod=readonly','./cmd/quasar-bridge','-run','Test(APIProvider|Expert|Act|Dual)'],cwd=folder/'source',env=native,check=True);host_tested=True
+   subprocess.run([str(go),'test','-trimpath','-mod=readonly','./cmd/quasar-bridge','-run','Test(APIProvider|Expert|Act|Dual|ChatGPTPersistent)'],cwd=folder/'source',env=native,check=True);host_tested=True
   env.update(GOOS='linux',GOARCH='arm',GOARM='7');binary=folder/'bridge-armv7'
   subprocess.run([str(go),'build','-mod=readonly','-trimpath','-ldflags=-s -w -X quasarbridge/internal/update.Version=0.8.2','-o',str(binary),'./cmd/quasar-bridge'],cwd=folder/'source',env=env,check=True)
   tests=folder/'provider-tests-armv7'

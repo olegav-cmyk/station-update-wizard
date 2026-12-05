@@ -159,9 +159,9 @@ def ensure_bridge(app,host):
             try:
                 d.put(fixture,stage+'/provider-tests.gz');d.run('gzip -dc '+stage+'/provider-tests.gz > '+stage+'/provider-tests; chmod 700 '+stage+'/provider-tests')
                 require(d.run('sha256sum '+stage+'/provider-tests').decode().split()[0]==manifest['test_binary_sha256'],'ARMv7-тест повреждён.')
-                result=d.run('GOMAXPROCS=1 GOMEMLIMIT=64MiB '+stage+"/provider-tests -test.v -test.run='Test(APIProvider|Expert|Act|Dual)' -test.timeout=100s 2>&1; test_rc=$?; printf '\\nWIZARD_TEST_EXIT=%s\\n' \"$test_rc\"",timeout=115)
+                result=d.run('GOMAXPROCS=1 GOMEMLIMIT=64MiB '+stage+"/provider-tests -test.v -test.run='Test(APIProvider|Expert|Act|Dual|ChatGPTPersistent)' -test.timeout=100s 2>&1; test_rc=$?; printf '\\nWIZARD_TEST_EXIT=%s\\n' \"$test_rc\"",timeout=115)
                 (folder/'armv7-tests.PRIVATE.log').write_bytes(result)
-                require(b'WIZARD_TEST_EXIT=0' in result and b'PASS' in result and all(n in result for n in [b'TestAPIProviderProtocols',b'TestActProtocolBothModesAndFallbackRefused',b'TestExpertAuthRenewalPersists']),'Обязательные ARMv7-тесты не прошли; Bridge не устанавливался.')
+                require(b'WIZARD_TEST_EXIT=0' in result and b'PASS' in result and all(n in result for n in [b'TestAPIProviderProtocols',b'TestActProtocolBothModesAndFallbackRefused',b'TestExpertAuthRenewalPersists',b'TestChatGPTPersistentNewSessionAndRestart']),'Обязательные ARMv7-тесты не прошли; Bridge не устанавливался.')
             finally:d.run('rm -f '+stage+'/provider-tests '+stage+'/provider-tests.gz')
         d.put(archive,stage+'/release.tar.gz')
         script=f'''set -eu

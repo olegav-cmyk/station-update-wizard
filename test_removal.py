@@ -4,6 +4,10 @@ from unittest.mock import Mock,patch
 import core,removal
 
 class RemovalTests(unittest.TestCase):
+    def test_chat_history_belongs_only_to_chatgpt_removal_transaction(self):
+        path=removal.BRIDGE+'/chatgpt-chats'
+        self.assertIn(path,removal.APPS['chatgpt']['paths'])
+        for name in ['expert','amnezia']:self.assertNotIn(path,removal.APPS[name]['paths'])
     def config(self):
         return {'mode':'hybrid','llm_api':'chatgpt','llm_model':'fixture','routing':{'default_route':'yandex','rules':[{'name':'ask_chat','route':'llm'},{'name':'ask_expert','route':'llm'},{'name':'custom','route':'yandex'}]},'llm_strip_prefixes':['спроси у чата','спроси у эксперта','custom'],'local_progress':{'enabled':True}}
     def test_chat_removal_preserves_expert_model_and_custom_routes(self):

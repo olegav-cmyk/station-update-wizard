@@ -47,7 +47,7 @@ def selected_package(private,device_id):
 def require_current_integration(package):
     manifest=json.loads((Path(package)/'manifest.json').read_text(encoding='utf-8'))
     bundled=json.loads((BUNDLE/'manifest.json').read_text(encoding='utf-8'))
-    require(manifest.get('patch_sha256')==bundled.get('patch_sha256') and all(isinstance(manifest.get(key),int) and manifest[key]>=bundled.get(key,0) for key in ['act_support_revision','api_providers_revision','expert_chat_revision']),
+    require(manifest.get('patch_sha256')==bundled.get('patch_sha256') and all(isinstance(manifest.get(key),int) and manifest[key]>=bundled.get(key,0) for key in ['act_support_revision','api_providers_revision','expert_chat_revision','chatgpt_chat_revision']),
             'Выбранная локальная сборка Bridge содержит прежние дополнения. Пересоберите её текущим мастером и выполните проверку сборки на станции. Автоматическая замена другой версии upstream не выполняется.')
 
 class BridgeBuilder:
@@ -133,8 +133,8 @@ class BridgeBuilder:
             require(free_bytes(d)>(folder/'main.test').stat().st_size+6*1048576,'Не хватает места для проверочного бинарника. Рабочий Bridge не заменялся.')
             d.run('umask 077; mkdir '+stage)
             try:
-                d.put(folder/'main.test',stage+'/main.test');result=d.run('chmod 700 '+stage+'/main.test; GOMAXPROCS=1 GOMEMLIMIT=64MiB '+stage+"/main.test -test.v -test.run='Test(APIProvider|Expert|Act|Dual)' -test.timeout=100s",timeout=115)
-                (folder/'tests.PRIVATE.txt').write_bytes(result);require(all(name in result for name in [b'TestAPIProviderProtocols',b'TestActProtocolBothModesAndFallbackRefused',b'TestExpertAuthRenewalPersists']) and b'PASS' in result,'Не подтверждено выполнение обязательных тестов.')
+                d.put(folder/'main.test',stage+'/main.test');result=d.run('chmod 700 '+stage+'/main.test; GOMAXPROCS=1 GOMEMLIMIT=64MiB '+stage+"/main.test -test.v -test.run='Test(APIProvider|Expert|Act|Dual|ChatGPTPersistent)' -test.timeout=100s",timeout=115)
+                (folder/'tests.PRIVATE.txt').write_bytes(result);require(all(name in result for name in [b'TestAPIProviderProtocols',b'TestActProtocolBothModesAndFallbackRefused',b'TestExpertAuthRenewalPersists',b'TestChatGPTPersistentNewSessionAndRestart']) and b'PASS' in result,'Не подтверждено выполнение обязательных тестов.')
             finally:d.run('rm -f '+stage+'/main.test; rmdir '+stage)
             device_id=identity['device_id'];env=d.read('/data/opt/quasar-bridge/runtime.env').decode();present=d.run('if test -s /data/opt/alice-expert/auth.json && test -s /data/opt/alice-expert/session.json; then echo yes; fi').strip()==b'yes';modes=re.findall(r'^\s*(?:export\s+)?QUASAR_EXPERT_MODE=(expert|act)\s*$',env,re.M)
         from applications import install_act_support

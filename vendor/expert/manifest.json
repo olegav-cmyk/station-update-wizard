@@ -1,8 +1,8 @@
 {
-  "package_version": "0.2.3",
+  "package_version": "0.2.4",
   "base": "Quasar Bridge v0.8.2 plus Expert, Act mode and native voice-session fixes",
   "architecture": "linux-arm64",
-  "binary_sha256": "cf9ad1d2fa1bbf69ba031cdbc06e419cdfcaa6ab19f0b7f27ba9a2326e5320bd",
+  "binary_sha256": "d817d8d2c6c71adc60de049ab926dfc4cbd775926a6ba922b7254f5af8aab541",
   "supported_firmware": [
     "0.369.1.46.4778262943.20261013.299",
     "0.369.1.46.4793639783.20261020.295",
@@ -23,14 +23,14 @@
     ]
   },
   "upstream_commit": "8bec6a441b264c4638c704ced94b0f78856b221d",
-  "install_archive_sha256": "de9bce22a83e9d3d3917666bc1e3005ce23a08ec8f6da9ec14df0fff6a77cf71",
-  "integration": "Station Wizard 0.8.12; Expert/Act persistent chats, ChatGPT, DeepSeek, Gemini",
+  "install_archive_sha256": "5874b762b78eb3e4b1e70553975db0f58fee58be431096d43940f02f25df259d",
+  "integration": "Station Wizard 0.8.16; persistent ChatGPT station chat; Expert/Act chats; DeepSeek and Gemini",
   "act_support_revision": 1,
-  "corresponding_source_sha256": "001938aacc77f3c50f8f173c05a5f03e58cbdcb581685f8e20160708bbfcc7b6",
+  "corresponding_source_sha256": "3251fe29e58cbccd157fe6457a2cc53239c93c60f227a53d15edd235205f880b",
   "automatic_bridge_retirement": true,
   "bridge_version": "0.8.2",
   "api_providers_revision": 1,
-  "patch_sha256": "08320c59b240e5ab3f46111f99d1c5fefdc7ae5fe00c6076747c7fa6ee231c08",
+  "patch_sha256": "4c61a8799e4ec57183fb2d8d852cdf4cb32b394e09d445118a8b4e92372ca560",
   "expert_chat_revision": 1,
   "expert_chat_modes": [
     "station",
@@ -39,5 +39,12 @@
     "named"
   ],
   "expert_chat_default": "station",
-  "expert_chat_live_context_verified": true
+  "expert_chat_live_context_verified": true,
+  "chatgpt_chat_revision": 1,
+  "chatgpt_chat_default": "station",
+  "chatgpt_chat_max_turns": 16,
+  "chatgpt_chat_max_chars": 12000,
+  "chatgpt_chat_state_max_bytes": 131072,
+  "chatgpt_chat_live_context_verified": true,
+  "chatgpt_chat_voice_owner_verified": false
 }

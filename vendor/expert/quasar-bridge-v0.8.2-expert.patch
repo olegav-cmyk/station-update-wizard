@@ -417,6 +417,565 @@ index 0000000..e5ec19a
 +		t.Fatalf("provider switch leaked context")
 +	}
 +}
+diff --git a/cmd/quasar-bridge/chatgpt.go b/cmd/quasar-bridge/chatgpt.go
+index 3c56855..f20e363 100644
+--- a/cmd/quasar-bridge/chatgpt.go
++++ b/cmd/quasar-bridge/chatgpt.go
+@@ -22,7 +22,12 @@ func newLLMClient(cfg config, apiKey string) *llm.Client {
+ 	}
+ 	if cfg.LLMAPI == "chatgpt" {
+ 		store := &chatgpt.Store{Path: cfg.LLMChatGPTAuthFile}
+-		c.AccessToken = store.Token
++		c.AccessToken = func(ctx context.Context) (string, error) {
++			if account, ok := ctx.Value(chatGPTAccountKey{}).(chatgpt.Status); ok {
++				return store.TokenForAccount(ctx, &account)
++			}
++			return store.Token(ctx)
++		}
+ 		c.APIKey = ""
+ 	}
+ 	return c
+diff --git a/cmd/quasar-bridge/chatgpt_chats.go b/cmd/quasar-bridge/chatgpt_chats.go
+new file mode 100644
+index 0000000..4891577
+--- /dev/null
++++ b/cmd/quasar-bridge/chatgpt_chats.go
+@@ -0,0 +1,172 @@
++package main
++
++import (
++	"context"
++	"crypto/sha256"
++	"fmt"
++	"path/filepath"
++	"strings"
++	"sync"
++
++	"quasarbridge/internal/bridge"
++	"quasarbridge/internal/chatgpt"
++	"quasarbridge/internal/dialogue"
++	"quasarbridge/internal/llm"
++	"quasarbridge/internal/stationchat"
++)
++
++type chatGPTAccountKey struct{}
++type persistentChatGPT struct {
++	delegate bridge.Completer
++	store    stationchat.Store
++	account  func(context.Context) (chatgpt.Status, error)
++	mu       sync.Mutex
++}
++
++func chatGPTScope(account chatgpt.Status, speaker string) string {
++	identity := fmt.Sprintf("%x", sha256.Sum256([]byte(account.Subject+"\x00"+account.ClientID)))
++	return stationchat.Scope(identity, speaker)
++}
++func chatGPTPersistentSpeaker(ctx context.Context) string {
++	if diagnostic, _ := ctx.Value(expertDiagnosticKey{}).(bool); diagnostic {
++		return ""
++	}
++	return dialogue.StableSpeakerKey(ctx)
++}
++func (c *persistentChatGPT) complete(ctx context.Context, msg []llm.Message, private bool) (string, bool, error) {
++	if target, ok := c.delegate.(interface {
++		CompleteDialogue(context.Context, []llm.Message, bool) (string, bool, error)
++	}); ok {
++		return target.CompleteDialogue(ctx, msg, private)
++	}
++	answer, err := c.delegate.Complete(ctx, msg, false)
++	return answer, private, err
++}
++func (c *persistentChatGPT) Complete(ctx context.Context, msg []llm.Message, _ bool) (string, error) {
++	answer, _, err := c.CompleteDialogue(ctx, msg, false)
++	return answer, err
++}
++
++func (c *persistentChatGPT) CompleteDialogue(ctx context.Context, msg []llm.Message, private bool) (string, bool, error) {
++	speaker := chatGPTPersistentSpeaker(ctx)
++	if speaker == "" {
++		return c.complete(ctx, msg, private)
++	}
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if err := ctx.Err(); err != nil {
++		return "", private, err
++	}
++	account, err := c.account(ctx)
++	if err != nil || !account.SignedIn {
++		return "Не удалось проверить аккаунт ChatGPT. Войдите в ChatGPT через мастер.", false, nil
++	}
++	ctx = context.WithValue(ctx, chatGPTAccountKey{}, account)
++	scope := chatGPTScope(account, speaker)
++	prompt := ""
++	system := []llm.Message{}
++	for _, m := range msg {
++		if m.Role == "system" || m.Role == "developer" {
++			system = append(system, m)
++		}
++		if m.Role == "user" {
++			prompt = m.Content
++		}
++	}
++	command := stationchat.Command(prompt)
++	if command == "new" || command == "forget" {
++		if err := dialogue.WhileCurrent(ctx, func() error { return c.store.Reset(scope) }); err != nil {
++			return "", false, err
++		}
++		if command == "forget" {
++			return "Последний чат ChatGPT этой колонки забыт. Что хотите спросить?", false, nil
++		}
++		return "Начинаем новый чат ChatGPT. Что хотите спросить?", false, nil
++	}
++	chat, err := c.store.Load(scope)
++	if err != nil {
++		return stationchat.ErrState.Error(), false, nil
++	}
++	if command == "station" {
++		if len(chat.Turns) == 0 {
++			return "У этой колонки ещё нет сохранённого чата ChatGPT. Что хотите спросить?", false, nil
++		}
++		return "Продолжаем последний чат ChatGPT этой колонки. Что хотите спросить?", false, nil
++	}
++	if strings.TrimSpace(prompt) == "" {
++		return "Что хотите спросить у ChatGPT?", false, nil
++	}
++	// The durable transcript already owns earlier turns. Reusing RAM history here
++	// would duplicate the same turns and could mix another provider or account.
++	messages := append([]llm.Message{}, system...)
++	for _, t := range chat.Turns {
++		messages = append(messages, llm.Message{Role: "user", Content: t.User}, llm.Message{Role: "assistant", Content: t.Answer})
++		private = private || t.Private
++	}
++	messages = append(messages, llm.Message{Role: "user", Content: prompt})
++	answer, private, err := c.complete(ctx, messages, private)
++	if err != nil {
++		return answer, private, err
++	}
++	if ctx.Err() != nil {
++		return "", private, ctx.Err()
++	}
++	after, err := c.account(ctx)
++	if err != nil || !after.SignedIn || after.Subject != account.Subject || after.ClientID != account.ClientID {
++		return "Аккаунт ChatGPT сменился. Повторите запрос для выбранного аккаунта.", false, nil
++	}
++	if strings.TrimSpace(answer) == "" {
++		return answer, private, nil
++	}
++	chat.Turns = append(chat.Turns, stationchat.Turn{User: prompt, Answer: answer, Private: private})
++	if err := dialogue.WhileCurrent(ctx, func() error { return c.store.Save(chat) }); err != nil {
++		if ctx.Err() != nil {
++			return "", private, ctx.Err()
++		}
++		if err == context.Canceled {
++			return "", private, err
++		}
++		return answer + "\n" + stationchat.ErrSave.Error(), private, nil
++	}
++	return answer, private, nil
++}
++
++func (c *persistentChatGPT) reset(ctx context.Context) error {
++	speaker := chatGPTPersistentSpeaker(ctx)
++	if speaker == "" {
++		return nil
++	}
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	account, err := c.account(ctx)
++	if err != nil {
++		return err
++	}
++	if !account.SignedIn {
++		return nil
++	}
++	return dialogue.WhileCurrent(ctx, func() error { return c.store.Reset(chatGPTScope(account, speaker)) })
++}
++
++func enableChatGPTChats(e *bridge.Engine, cfg config) {
++	if cfg.LLMAPI != "chatgpt" || cfg.LLMChatGPTAuthFile == "" {
++		return
++	}
++	target := e.LLM
++	if e.Assistant != nil {
++		target = e.Assistant
++	}
++	if target == nil {
++		return
++	}
++	auth := &chatgpt.Store{Path: cfg.LLMChatGPTAuthFile}
++	c := &persistentChatGPT{delegate: target, account: auth.Status, store: stationchat.Store{Directory: filepath.Join(filepath.Dir(cfg.LLMChatGPTAuthFile), "chatgpt-chats")}}
++	e.Assistant = c
++	e.ResetConversation = func(ctx context.Context, messages []llm.Message) error {
++		provider, _ := selectProvider(messages)
++		if provider != "chat" {
++			return nil
++		}
++		return c.reset(ctx)
++	}
++}
+diff --git a/cmd/quasar-bridge/chatgpt_chats_live_test.go b/cmd/quasar-bridge/chatgpt_chats_live_test.go
+new file mode 100644
+index 0000000..1de922d
+--- /dev/null
++++ b/cmd/quasar-bridge/chatgpt_chats_live_test.go
+@@ -0,0 +1,54 @@
++package main
++
++import (
++	"context"
++	"crypto/rand"
++	"encoding/hex"
++	"os"
++	"path/filepath"
++	"quasarbridge/internal/chatgpt"
++	"quasarbridge/internal/dialogue"
++	"quasarbridge/internal/llm"
++	"quasarbridge/internal/stationchat"
++	"strings"
++	"testing"
++	"time"
++)
++
++// Opt-in only: normal builds/tests never read working credentials or call OpenAI.
++// The history directory is temporary; the normal auth store handles any renewal
++// through the same interprocess lock as the running Bridge.
++func TestChatGPTPersistentLiveContinuation(t *testing.T) {
++	authPath := os.Getenv("QUASAR_CHATGPT_CHAT_LIVE_AUTH")
++	model := os.Getenv("QUASAR_CHATGPT_CHAT_LIVE_MODEL")
++	if authPath == "" || model == "" {
++		t.Skip("explicit live ChatGPT test not enabled")
++	}
++	random := make([]byte, 8)
++	if _, err := rand.Read(random); err != nil {
++		t.Fatal(err)
++	}
++	nonce := "cedar" + hex.EncodeToString(random)
++	dir := filepath.Join(t.TempDir(), "history")
++	auth := &chatgpt.Store{Path: authPath}
++	newClient := func() *persistentChatGPT {
++		return &persistentChatGPT{delegate: newLLMClient(config{LLMAPI: "chatgpt", LLMChatGPTAuthFile: authPath, LLMModel: model}, ""), store: stationchat.Store{Directory: dir}, account: auth.Status}
++	}
++	ctx, cancel := context.WithTimeout(dialogue.WithSpeaker(context.Background(), "device:chatgpt-live-"+nonce), 70*time.Second)
++	_, _, err := newClient().CompleteDialogue(ctx, []llm.Message{{Role: "system", Content: "Отвечай кратко."}, {Role: "user", Content: "Моё контрольное слово: " + nonce + ". Запомни его в этом диалоге. Ответь: принято."}}, false)
++	cancel()
++	if err != nil {
++		t.Fatal(err)
++	}
++	// A new wrapper and context recreate the state after a voice/Bridge restart.
++	ctx, cancel = context.WithTimeout(dialogue.WithSpeaker(context.Background(), "device:chatgpt-live-"+nonce), 70*time.Second)
++	defer cancel()
++	answer, _, err := newClient().CompleteDialogue(ctx, []llm.Message{{Role: "system", Content: "Отвечай кратко."}, {Role: "user", Content: "Какое у меня контрольное слово? Ответь только им."}}, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !strings.Contains(strings.ToLower(answer), nonce) {
++		t.Fatal("live continuation did not recover the control word")
++	}
++	t.Log("Live ChatGPT restored the control word from disk in an independent session.")
++}
+diff --git a/cmd/quasar-bridge/chatgpt_chats_test.go b/cmd/quasar-bridge/chatgpt_chats_test.go
+new file mode 100644
+index 0000000..8911d49
+--- /dev/null
++++ b/cmd/quasar-bridge/chatgpt_chats_test.go
+@@ -0,0 +1,297 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"os"
++	"path/filepath"
++	"quasarbridge/internal/bridge"
++	"quasarbridge/internal/chatgpt"
++	"quasarbridge/internal/dialogue"
++	"quasarbridge/internal/llm"
++	"quasarbridge/internal/stationchat"
++	"strings"
++	"testing"
++	"time"
++)
++
++type chatGPTHistoryFake func(context.Context, []llm.Message, bool) (string, bool, error)
++
++func (f chatGPTHistoryFake) Complete(ctx context.Context, m []llm.Message, _ bool) (string, error) {
++	a, _, e := f(ctx, m, false)
++	return a, e
++}
++func (f chatGPTHistoryFake) CompleteDialogue(ctx context.Context, m []llm.Message, p bool) (string, bool, error) {
++	return f(ctx, m, p)
++}
++func chatGPTTestContext(id string) context.Context {
++	return dialogue.WithSpeaker(context.Background(), "device:"+id)
++}
++func chatGPTTestWrapper(t *testing.T, f chatGPTHistoryFake) *persistentChatGPT {
++	t.Helper()
++	return &persistentChatGPT{delegate: f, store: stationchat.Store{Directory: filepath.Join(t.TempDir(), "chats")}, account: func(context.Context) (chatgpt.Status, error) {
++		return chatgpt.Status{SignedIn: true, Subject: "fixture-account", ClientID: "fixture-workspace"}, nil
++	}}
++}
++func chatGPTAsk(t *testing.T, c *persistentChatGPT, ctx context.Context, prompt string) string {
++	t.Helper()
++	a, _, err := c.CompleteDialogue(ctx, []llm.Message{{Role: "system", Content: "system"}, {Role: "user", Content: prompt}}, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return a
++}
++func chatGPTHas(messages []llm.Message, text string) bool {
++	for _, m := range messages {
++		if m.Content == text {
++			return true
++		}
++	}
++	return false
++}
++
++func TestChatGPTPersistentNewSessionAndRestart(t *testing.T) {
++	calls := 0
++	c := chatGPTTestWrapper(t, func(ctx context.Context, m []llm.Message, p bool) (string, bool, error) {
++		calls++
++		if calls == 1 {
++			return "Кедр", p, nil
++		}
++		if !chatGPTHas(m, "Запомни Кедр") || !chatGPTHas(m, "Кедр") {
++			t.Fatal("lost context")
++		}
++		return "Кедр", p, nil
++	})
++	chatGPTAsk(t, c, chatGPTTestContext("one"), "Запомни Кедр")
++	restarted := &persistentChatGPT{delegate: c.delegate, store: c.store, account: c.account}
++	if got := chatGPTAsk(t, restarted, chatGPTTestContext("one"), "Что запомнил?"); got != "Кедр" {
++		t.Fatal(got)
++	}
++}
++func TestChatGPTPersistentSpeakerAccountAndWorkspaceIsolation(t *testing.T) {
++	account := chatgpt.Status{SignedIn: true, Subject: "one", ClientID: "workspace-one"}
++	seen := false
++	c := chatGPTTestWrapper(t, func(_ context.Context, m []llm.Message, p bool) (string, bool, error) {
++		seen = chatGPTHas(m, "PRIVATE_FIXTURE")
++		return "ok", p, nil
++	})
++	c.account = func(context.Context) (chatgpt.Status, error) { return account, nil }
++	chatGPTAsk(t, c, chatGPTTestContext("one"), "PRIVATE_FIXTURE")
++	for _, change := range []func(){func() {}, func() { account.Subject = "two" }, func() { account.Subject = "one"; account.ClientID = "workspace-two" }} {
++		change()
++		speaker := "one"
++		if account.Subject == "one" && account.ClientID == "workspace-one" {
++			speaker = "two"
++		}
++		chatGPTAsk(t, c, chatGPTTestContext(speaker), "new question")
++		if seen {
++			t.Fatal("cross-scope history leak")
++		}
++	}
++}
++func TestChatGPTPersistentIgnoresDuplicatedRAMAndOtherProviderHistory(t *testing.T) {
++	calls := 0
++	c := chatGPTTestWrapper(t, func(_ context.Context, m []llm.Message, p bool) (string, bool, error) {
++		calls++
++		if calls == 2 {
++			n := 0
++			for _, v := range m {
++				if v.Content == "first" {
++					n++
++				}
++				if v.Content == "foreign provider text" {
++					t.Fatal("foreign history")
++				}
++			}
++			if n != 1 {
++				t.Fatal("duplicate", n)
++			}
++		}
++		return "answer", p, nil
++	})
++	chatGPTAsk(t, c, chatGPTTestContext("one"), "first")
++	_, _, err := c.CompleteDialogue(chatGPTTestContext("one"), []llm.Message{{Role: "system", Content: "system"}, {Role: "user", Content: "first"}, {Role: "assistant", Content: "answer"}, {Role: "user", Content: "foreign provider text"}, {Role: "user", Content: "second"}}, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++}
++func TestChatGPTPersistentLocalControlsDoNotCallModel(t *testing.T) {
++	calls := 0
++	c := chatGPTTestWrapper(t, func(_ context.Context, m []llm.Message, p bool) (string, bool, error) {
++		calls++
++		return "answer", p, nil
++	})
++	ctx := chatGPTTestContext("one")
++	chatGPTAsk(t, c, ctx, "question")
++	chatGPTAsk(t, c, ctx, "продолжи последний чат колонки")
++	if calls != 1 {
++		t.Fatal(calls)
++	}
++	chatGPTAsk(t, c, ctx, "начни новый чат")
++	chatGPTAsk(t, c, ctx, "забудь этот чат")
++	if calls != 1 {
++		t.Fatal("model called for command")
++	}
++	a, _ := c.account(ctx)
++	stored, err := c.store.Load(chatGPTScope(a, dialogue.StableSpeakerKey(ctx)))
++	if err != nil || len(stored.Turns) != 0 {
++		t.Fatal(err)
++	}
++}
++func TestChatGPTPersistentDiagnosticNeverLoadsOrChangesVoiceHistory(t *testing.T) {
++	calls := 0
++	c := chatGPTTestWrapper(t, func(_ context.Context, m []llm.Message, p bool) (string, bool, error) {
++		calls++
++		if calls == 2 && chatGPTHas(m, "voice secret") {
++			t.Fatal("diagnostic received voice state")
++		}
++		return "answer", p, nil
++	})
++	ctx := chatGPTTestContext("one")
++	chatGPTAsk(t, c, ctx, "voice secret")
++	a, _ := c.account(ctx)
++	key := chatGPTScope(a, dialogue.StableSpeakerKey(ctx))
++	before, _ := c.store.Load(key)
++	chatGPTAsk(t, c, context.WithValue(ctx, expertDiagnosticKey{}, true), "technical check")
++	after, _ := c.store.Load(key)
++	if len(before.Turns) != len(after.Turns) || after.Turns[0].User != "voice secret" {
++		t.Fatal("diagnostic changed state")
++	}
++}
++func TestChatGPTPersistentConnectionFallbackIsEphemeral(t *testing.T) {
++	c := chatGPTTestWrapper(t, func(_ context.Context, m []llm.Message, p bool) (string, bool, error) { return "ok", p, nil })
++	chatGPTAsk(t, c, dialogue.WithSpeaker(context.Background(), "connection:random"), "question")
++	if _, err := os.Stat(c.store.Directory); !os.IsNotExist(err) {
++		t.Fatal("anonymous session persisted")
++	}
++}
++func TestChatGPTPersistentFailedCanceledAndSupersededAnswersAreNotSaved(t *testing.T) {
++	for _, kind := range []string{"failed", "canceled", "superseded"} {
++		t.Run(kind, func(t *testing.T) {
++			ctx, cancel := context.WithCancel(chatGPTTestContext("one"))
++			defer cancel()
++			ram := dialogue.New(dialogue.DefaultConfig())
++			ctx, _, _ = ram.Start(ctx)
++			c := chatGPTTestWrapper(t, func(_ context.Context, m []llm.Message, p bool) (string, bool, error) {
++				switch kind {
++				case "failed":
++					return "", p, errors.New("fixture")
++				case "canceled":
++					cancel()
++				case "superseded":
++					ram.Begin(chatGPTTestContext("one"))
++				}
++				return "late answer", p, nil
++			})
++			if _, _, err := c.CompleteDialogue(ctx, []llm.Message{{Role: "user", Content: "question"}}, false); err == nil {
++				t.Fatal("stale result accepted")
++			}
++			a, _ := c.account(context.Background())
++			chat, err := c.store.Load(chatGPTScope(a, dialogue.StableSpeakerKey(ctx)))
++			if err != nil || len(chat.Turns) != 0 {
++				t.Fatal("failed result persisted", err)
++			}
++		})
++	}
++}
++func TestChatGPTPersistentAccountChangeDoesNotSendOldHistoryToNewAccount(t *testing.T) {
++	account := chatgpt.Status{SignedIn: true, Subject: "one", ClientID: "workspace"}
++	c := chatGPTTestWrapper(t, func(ctx context.Context, m []llm.Message, p bool) (string, bool, error) {
++		bound, ok := ctx.Value(chatGPTAccountKey{}).(chatgpt.Status)
++		if !ok || bound.Subject != "one" {
++			t.Fatal("missing account binding")
++		}
++		account.Subject = "two"
++		return "old account answer", p, nil
++	})
++	c.account = func(context.Context) (chatgpt.Status, error) { return account, nil }
++	answer := chatGPTAsk(t, c, chatGPTTestContext("one"), "question")
++	if !strings.Contains(answer, "сменился") {
++		t.Fatal(answer)
++	}
++	files, _ := os.ReadDir(c.store.Directory)
++	if len(files) != 0 {
++		t.Fatal("answer saved after account changed")
++	}
++}
++func TestChatGPTPersistentPrivateHistoryFlagSurvivesRestart(t *testing.T) {
++	calls := 0
++	c := chatGPTTestWrapper(t, func(_ context.Context, m []llm.Message, p bool) (string, bool, error) {
++		calls++
++		if calls == 2 && !p {
++			t.Fatal("privacy barrier lost")
++		}
++		return "answer", true, nil
++	})
++	chatGPTAsk(t, c, chatGPTTestContext("one"), "first")
++	chatGPTAsk(t, &persistentChatGPT{delegate: c.delegate, account: c.account, store: c.store}, chatGPTTestContext("one"), "second")
++}
++func TestChatGPTPersistentReportsSaveFailureWithoutFalseSuccess(t *testing.T) {
++	var c *persistentChatGPT
++	c = chatGPTTestWrapper(t, func(_ context.Context, m []llm.Message, p bool) (string, bool, error) {
++		if err := os.WriteFile(c.store.Directory, []byte("blocked"), 0600); err != nil {
++			t.Fatal(err)
++		}
++		return "answer", p, nil
++	})
++	if answer := chatGPTAsk(t, c, chatGPTTestContext("one"), "question"); !strings.Contains(answer, "сохранить") {
++		t.Fatal(answer)
++	}
++}
++func chatGPTFixtureCredentials(t *testing.T, path string) {
++	t.Helper()
++	raw, err := json.Marshal(map[string]any{"version": 1, "ext_agent_host_id": "urn:uuid:fixture", "issuer": "https://auth.openai.com", "subject": "fixture-account", "client_id": "fixture-client", "access_token": "fixture-access", "refresh_token": "fixture-refresh", "scope": "chatgpt.tokens.use.direct", "expires_at": time.Now().Add(time.Hour).UTC()})
++	if err != nil || os.WriteFile(path, raw, 0600) != nil {
++		t.Fatal("credentials fixture")
++	}
++}
++func TestChatGPTPersistentEngineFreshVoiceAndGenericReset(t *testing.T) {
++	calls := 0
++	fake := chatGPTHistoryFake(func(_ context.Context, m []llm.Message, p bool) (string, bool, error) {
++		calls++
++		if calls == 2 && !chatGPTHas(m, "first question") {
++			t.Fatal("fresh voice lost persistent chat")
++		}
++		if calls == 3 && chatGPTHas(m, "first question") {
++			t.Fatal("reset retained history")
++		}
++		return "answer", p, nil
++	})
++	auth := filepath.Join(t.TempDir(), "auth.json")
++	chatGPTFixtureCredentials(t, auth)
++	engine := &bridge.Engine{LLM: fake, Dialogue: dialogue.New(dialogue.DefaultConfig())}
++	enableChatGPTChats(engine, config{LLMAPI: "chatgpt", LLMChatGPTAuthFile: auth})
++	routing := bridge.DefaultRoutingConfig()
++	routing.DefaultRoute = "llm"
++	routing.Rules = nil
++	disabled := false
++	routing.Classifier.Enabled = &disabled
++	if err := engine.SetRouting(routing); err != nil {
++		t.Fatal(err)
++	}
++	ctx := chatGPTTestContext("one")
++	if _, err := engine.Resolve(ctx, "first question"); err != nil {
++		t.Fatal(err)
++	}
++	engine.ResetVoiceSession(ctx)
++	if _, err := engine.Resolve(ctx, "second question"); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := engine.Resolve(ctx, "сбрось контекст"); err != nil {
++		t.Fatal(err)
++	}
++	engine.ResetVoiceSession(ctx)
++	if _, err := engine.Resolve(ctx, "third question"); err != nil {
++		t.Fatal(err)
++	}
++}
++func TestChatGPTPersistentTokenBoundToSelectedAccount(t *testing.T) {
++	auth := filepath.Join(t.TempDir(), "auth.json")
++	chatGPTFixtureCredentials(t, auth)
++	client := newLLMClient(config{LLMAPI: "chatgpt", LLMChatGPTAuthFile: auth}, "")
++	ctx := context.WithValue(context.Background(), chatGPTAccountKey{}, chatgpt.Status{Subject: "other", ClientID: "fixture-client"})
++	if _, err := client.AccessToken(ctx); err == nil {
++		t.Fatal("wrong account token accepted")
++	}
++}
 diff --git a/cmd/quasar-bridge/expert_act_tasks.go b/cmd/quasar-bridge/expert_act_tasks.go
 new file mode 100644
 index 0000000..9c5c5eb
@@ -1588,13 +2147,14 @@ index 0000000..4c4d18f
 + if err!=nil || answer!="Что хочешь спросить у эксперта?" { t.Fatalf("empty expert address: answer=%q err=%v",answer,err) }
 +}
 diff --git a/cmd/quasar-bridge/main.go b/cmd/quasar-bridge/main.go
-index 567e93a..fe88d77 100644
+index 567e93a..68292e7 100644
 --- a/cmd/quasar-bridge/main.go
 +++ b/cmd/quasar-bridge/main.go
-@@ -305,6 +305,7 @@ func main() {
+@@ -305,6 +305,8 @@ func main() {
  		engine.Music = tools
  		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls}
  	}
++	enableChatGPTChats(engine, cfg)
 +	enableDualProvider(engine)
  	if err := engine.SetRouting(cfg.Routing); err != nil {
  		slog.Error("routing rejected", "error", err)
@@ -1612,10 +2172,54 @@ index d0dbfe0..ac901cc 100644
  	if dialogue.SpeakerKey(ctx) == "" {
  		ctx = dialogue.WithSpeaker(ctx, "query-diagnostics")
 diff --git a/internal/bridge/engine.go b/internal/bridge/engine.go
-index 3246be3..f7cbb09 100644
+index 3246be3..f67178e 100644
 --- a/internal/bridge/engine.go
 +++ b/internal/bridge/engine.go
-@@ -331,6 +331,16 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
+@@ -34,18 +34,19 @@ type MusicStarter interface {
+ 	StartMusic(context.Context, string) (string, error)
+ }
+ type Engine struct {
+-	Configuration bool
+-	Recovery      func(context.Context, string) (string, error)
+-	SystemPrompt  string
+-	Diagnostics   func(context.Context, bool) (string, error)
+-	AirPlay       AirPlayController
+-	LLM           Completer
+-	Assistant     Completer
+-	Home          HomeHandler
+-	Playback      PlaybackController
+-	Music         MusicStarter
+-	Dialogue      *dialogue.Store
+-	TTSMarkup     bool
++	ResetConversation func(context.Context, []llm.Message) error
++	Configuration     bool
++	Recovery          func(context.Context, string) (string, error)
++	SystemPrompt      string
++	Diagnostics       func(context.Context, bool) (string, error)
++	AirPlay           AirPlayController
++	LLM               Completer
++	Assistant         Completer
++	Home              HomeHandler
++	Playback          PlaybackController
++	Music             MusicStarter
++	Dialogue          *dialogue.Store
++	TTSMarkup         bool
+ 	// StripPrefixes are model addresses removed only from outbound requests.
+ 	// An empty list disables stripping.
+ 	StripPrefixes []string
+@@ -93,6 +94,11 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
+ 		return e.retryQuestion(ctx, ticket)
+ 	}
+ 	if decision.Source == "dialogue_reset" {
++		if e.ResetConversation != nil {
++			if err := e.ResetConversation(ctx, snapshot.Messages); err != nil {
++				return Resolution{Route: route}, err
++			}
++		}
+ 		e.dialogue().ClearReplay(ctx, ticket)
+ 		if !e.dialogue().Clear(ctx, ticket) {
+ 			return Resolution{Route: route}, context.Canceled
+@@ -331,6 +337,16 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
  	if e.Playback != nil && playback.Command(text) != "" && e.Playback.Active(ctx) {
  		return RouteDecision{Route: "playback", Source: "playback"}
  	}
@@ -1632,7 +2236,7 @@ index 3246be3..f7cbb09 100644
  	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
  	if d, ok := p.match(text, wakewordTag); ok {
  		if d.Route == "llm" && e.Music != nil && e.Music.CanStartMusic(text) {
-@@ -338,6 +348,9 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
+@@ -338,6 +354,9 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
  		}
  		return d
  	}
@@ -1805,6 +2409,52 @@ index 0000000..dddf63d
 + e.ResetVoiceSession(fresh)
 + if d:=e.Decide(fresh,"Ты кто?");d.Route!="yandex"{t.Fatalf("new illuminated session leaked old ChatGPT: %+v",d)}
 + if d:=e.Decide(withVoiceTurn(base,4),"Почему?");d.Route!="yandex"{t.Fatalf("Alice-only session hijacked: %+v",d)}
++}
+diff --git a/internal/dialogue/dialogue.go b/internal/dialogue/dialogue.go
+index d43b868..da39756 100644
+--- a/internal/dialogue/dialogue.go
++++ b/internal/dialogue/dialogue.go
+@@ -33,9 +33,11 @@ func (c Config) Validate() error {
+ }
+ 
+ type speakerKey struct{}
++type stableSpeakerKey struct{}
+ 
+ // WithSpeaker scopes context without retaining the raw device identifier.
+ func WithSpeaker(ctx context.Context, id string) context.Context {
++	ctx = context.WithValue(ctx, stableSpeakerKey{}, strings.HasPrefix(id, "device:") || strings.HasPrefix(id, "uuid:"))
+ 	return context.WithValue(ctx, speakerKey{}, fmt.Sprintf("%x", sha256.Sum256([]byte(id))))
+ }
+ func key(ctx context.Context) string { s, _ := ctx.Value(speakerKey{}).(string); return s }
+@@ -312,3 +314,29 @@ func (s *Store) Clear(ctx context.Context, ticket Ticket) bool {
+ 	s.entries[ticket.key].turns = nil
+ 	return true
+ }
++
++// StableSpeakerKey excludes connection fallbacks and dashboard diagnostics.
++func StableSpeakerKey(ctx context.Context) string {
++	stable, _ := ctx.Value(stableSpeakerKey{}).(bool)
++	if !stable {
++		return ""
++	}
++	return key(ctx)
++}
++
++// WhileCurrent linearizes a durable side effect against newer requests/reset.
++func WhileCurrent(ctx context.Context, action func() error) error {
++	if ctx.Err() != nil {
++		return ctx.Err()
++	}
++	request, ok := ctx.Value(requestKey{}).(requestState)
++	if !ok || !request.store.cfg.Enabled {
++		return action()
++	}
++	request.store.mu.Lock()
++	defer request.store.mu.Unlock()
++	if !request.store.current(ctx, request.ticket) {
++		return context.Canceled
++	}
++	return action()
 +}
 diff --git a/internal/expertchats/chats.go b/internal/expertchats/chats.go
 new file mode 100644
@@ -2405,5 +3055,352 @@ index 0000000..2a082da
 +	}
 +	if _, err := LoadSettings(link); err == nil {
 +		t.Fatal("symlink accepted")
++	}
++}
+diff --git a/internal/stationchat/store.go b/internal/stationchat/store.go
+new file mode 100644
+index 0000000..96feeb9
+--- /dev/null
++++ b/internal/stationchat/store.go
+@@ -0,0 +1,168 @@
++// Package stationchat stores bounded voice-chat text independently of RAM sessions.
++package stationchat
++
++import (
++	"crypto/sha256"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++	"runtime"
++	"strings"
++	"unicode/utf8"
++)
++
++const MaxTurns = 16
++const MaxChars = 12000
++const MaxBytes = 128 << 10
++
++var ErrState = errors.New("Не удалось прочитать сохранённый чат ChatGPT. Скажите: начни новый чат. История пока не изменялась.")
++var ErrSave = errors.New("Ответ получен, но сохранить чат ChatGPT не удалось. Проверьте свободное место и права на колонке.")
++
++type Turn struct {
++	User    string `json:"user"`
++	Answer  string `json:"answer"`
++	Private bool   `json:"private,omitempty"`
++}
++type Chat struct {
++	Version int    `json:"version"`
++	Scope   string `json:"scope"`
++	Turns   []Turn `json:"turns"`
++}
++type Store struct{ Directory string }
++
++func Scope(account, speaker string) string {
++	return fmt.Sprintf("%x", sha256.Sum256([]byte(account+"\x00"+speaker)))
++}
++func validScope(scope string) bool {
++	if len(scope) != 64 {
++		return false
++	}
++	for _, c := range scope {
++		if !(c >= 'a' && c <= 'f' || c >= '0' && c <= '9') {
++			return false
++		}
++	}
++	return true
++}
++func (s Store) filename(scope string) (string, error) {
++	if s.Directory == "" || !validScope(scope) {
++		return "", ErrState
++	}
++	return filepath.Join(s.Directory, scope+".json"), nil
++}
++func fresh(scope string) Chat { return Chat{Version: 1, Scope: scope, Turns: []Turn{}} }
++
++func (s Store) Load(scope string) (Chat, error) {
++	path, err := s.filename(scope)
++	if err != nil {
++		return Chat{}, err
++	}
++	empty := fresh(scope)
++	dir, err := os.Lstat(s.Directory)
++	if os.IsNotExist(err) {
++		return empty, nil
++	}
++	if err != nil || !dir.IsDir() {
++		return Chat{}, ErrState
++	}
++	info, err := os.Lstat(path)
++	if os.IsNotExist(err) {
++		return empty, nil
++	}
++	if err != nil || !info.Mode().IsRegular() || info.Size() > MaxBytes {
++		return Chat{}, ErrState
++	}
++	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
++		return Chat{}, ErrState
++	}
++	f, err := os.Open(path)
++	if err != nil {
++		return Chat{}, ErrState
++	}
++	defer f.Close()
++	actual, err := f.Stat()
++	if err != nil || !os.SameFile(info, actual) {
++		return Chat{}, ErrState
++	}
++	raw, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
++	if err != nil || len(raw) > MaxBytes {
++		return Chat{}, ErrState
++	}
++	var chat Chat
++	if json.Unmarshal(raw, &chat) != nil || chat.Version != 1 || chat.Scope != scope || len(chat.Turns) > MaxTurns {
++		return Chat{}, ErrState
++	}
++	count := 0
++	for _, t := range chat.Turns {
++		if strings.TrimSpace(t.User) == "" || strings.TrimSpace(t.Answer) == "" {
++			return Chat{}, ErrState
++		}
++		count += utf8.RuneCountInString(t.User) + utf8.RuneCountInString(t.Answer)
++	}
++	if count > MaxChars {
++		return Chat{}, ErrState
++	}
++	return chat, nil
++}
++
++func (s Store) Save(chat Chat) error {
++	path, err := s.filename(chat.Scope)
++	if err != nil {
++		return ErrSave
++	}
++	chat.Version = 1
++	total := 0
++	for _, t := range chat.Turns {
++		total += utf8.RuneCountInString(t.User) + utf8.RuneCountInString(t.Answer)
++	}
++	for len(chat.Turns) > MaxTurns || total > MaxChars {
++		total -= utf8.RuneCountInString(chat.Turns[0].User) + utf8.RuneCountInString(chat.Turns[0].Answer)
++		chat.Turns = chat.Turns[1:]
++	}
++	raw, err := json.Marshal(chat)
++	if err != nil || len(raw) > MaxBytes {
++		return ErrSave
++	}
++	if os.MkdirAll(s.Directory, 0700) != nil {
++		return ErrSave
++	}
++	dir, err := os.Lstat(s.Directory)
++	if err != nil || !dir.IsDir() {
++		return ErrSave
++	}
++	f, err := os.CreateTemp(s.Directory, ".chatgpt-chat-*")
++	if err != nil {
++		return ErrSave
++	}
++	temporary := f.Name()
++	defer os.Remove(temporary)
++	if err = f.Chmod(0600); err == nil {
++		_, err = f.Write(raw)
++	}
++	if err == nil {
++		err = f.Sync()
++	}
++	closeErr := f.Close()
++	if err != nil || closeErr != nil || os.Rename(temporary, path) != nil {
++		return ErrSave
++	}
++	return nil
++}
++func (s Store) Reset(scope string) error { return s.Save(fresh(scope)) }
++
++// Command is intentionally limited to explicit local chat controls.
++func Command(text string) string {
++	text = strings.Join(strings.Fields(strings.ToLower(strings.Trim(text, " \t\r\n.!?,:;«»\""))), " ")
++	switch text {
++	case "начни новый чат", "создай новый чат", "открой новый чат", "начать новый чат", "начни новый диалог", "начни новый разговор", "начнем новый разговор", "новый разговор":
++		return "new"
++	case "продолжи последний чат", "продолжи последний чат колонки", "продолжи последний чат этой колонки", "продолжи последний диалог", "открой последний чат колонки":
++		return "station"
++	case "забудь этот чат", "забудь последний чат", "удали последний чат", "удали последний чат колонки", "забудь этот разговор", "сбрось контекст":
++		return "forget"
++	}
++	return ""
++}
+diff --git a/internal/stationchat/store_test.go b/internal/stationchat/store_test.go
+new file mode 100644
+index 0000000..aea8e32
+--- /dev/null
++++ b/internal/stationchat/store_test.go
+@@ -0,0 +1,167 @@
++package stationchat
++
++import (
++	"os"
++	"path/filepath"
++	"runtime"
++	"strings"
++	"testing"
++	"unicode/utf8"
++)
++
++func TestStationChatRestartAndIsolation(t *testing.T) {
++	dir := filepath.Join(t.TempDir(), "chats")
++	s := Store{dir}
++	key := Scope("account-a", "speaker-a")
++	empty, err := s.Load(key)
++	if err != nil || len(empty.Turns) != 0 {
++		t.Fatal(err)
++	}
++	if _, err := os.Stat(dir); !os.IsNotExist(err) {
++		t.Fatal("read created directory")
++	}
++	empty.Turns = append(empty.Turns, Turn{"remember cedar", "remembered", true})
++	if err := s.Save(empty); err != nil {
++		t.Fatal(err)
++	}
++	read, err := (Store{dir}).Load(key)
++	if err != nil || len(read.Turns) != 1 || !read.Turns[0].Private {
++		t.Fatal(read, err)
++	}
++	for _, other := range []string{Scope("account-b", "speaker-a"), Scope("account-a", "speaker-b")} {
++		v, err := s.Load(other)
++		if err != nil || len(v.Turns) != 0 {
++			t.Fatal("scope leak", err)
++		}
++	}
++}
++func TestStationChatBoundsAndUTF8(t *testing.T) {
++	s := Store{t.TempDir()}
++	chat := fresh(Scope("a", "b"))
++	for i := 0; i < 100; i++ {
++		chat.Turns = append(chat.Turns, Turn{strings.Repeat("Ё", 1000), "ответ", false})
++	}
++	if err := s.Save(chat); err != nil {
++		t.Fatal(err)
++	}
++	v, err := s.Load(chat.Scope)
++	if err != nil || len(v.Turns) > MaxTurns {
++		t.Fatal(err)
++	}
++	count := 0
++	for _, turn := range v.Turns {
++		if !utf8.ValidString(turn.User) {
++			t.Fatal("invalid UTF8")
++		}
++		count += utf8.RuneCountInString(turn.User) + utf8.RuneCountInString(turn.Answer)
++	}
++	if count > MaxChars {
++		t.Fatal(count)
++	}
++	path, _ := s.filename(chat.Scope)
++	fi, _ := os.Stat(path)
++	if fi.Size() > MaxBytes {
++		t.Fatal(fi.Size())
++	}
++}
++func TestStationChatCorruptDoesNotOverwriteOtherSpeaker(t *testing.T) {
++	s := Store{t.TempDir()}
++	a, b := Scope("a", "a"), Scope("a", "b")
++	good := fresh(b)
++	good.Turns = []Turn{{"keep", "yes", false}}
++	if s.Save(good) != nil {
++		t.Fatal("save")
++	}
++	path, _ := s.filename(a)
++	if os.WriteFile(path, []byte("broken"), 0600) != nil {
++		t.Fatal("write")
++	}
++	if _, err := s.Load(a); err == nil {
++		t.Fatal("accepted corrupt")
++	}
++	raw, _ := os.ReadFile(path)
++	if string(raw) != "broken" {
++		t.Fatal("modified corrupt")
++	}
++	if err := s.Reset(a); err != nil {
++		t.Fatal(err)
++	}
++	v, err := s.Load(b)
++	if err != nil || len(v.Turns) != 1 {
++		t.Fatal("other speaker changed", err)
++	}
++}
++func TestStationChatRejectsLargeAndWrongScope(t *testing.T) {
++	s := Store{t.TempDir()}
++	key := Scope("a", "b")
++	p, _ := s.filename(key)
++	for _, data := range []string{strings.Repeat("x", MaxBytes+1), `{"version":99}`, `{"version":1,"scope":"wrong","turns":[]}`} {
++		if os.WriteFile(p, []byte(data), 0600) != nil {
++			t.Fatal("write")
++		}
++		if _, err := s.Load(key); err == nil {
++			t.Fatal("accepted invalid state")
++		}
++	}
++}
++func TestStationChatRejectsTraversal(t *testing.T) {
++	s := Store{t.TempDir()}
++	for _, key := range []string{"", "../outside", strings.Repeat("G", 64)} {
++		if _, err := s.Load(key); err == nil {
++			t.Fatal("accepted scope")
++		}
++		if err := s.Reset(key); err == nil {
++			t.Fatal("accepted reset scope")
++		}
++	}
++}
++func TestStationChatOwnerOnlyAndAtomic(t *testing.T) {
++	s := Store{t.TempDir()}
++	key := Scope("a", "b")
++	for i := 0; i < 3; i++ {
++		if err := s.Reset(key); err != nil {
++			t.Fatal(err)
++		}
++	}
++	files, _ := os.ReadDir(s.Directory)
++	if len(files) != 1 {
++		t.Fatal("temporary files retained")
++	}
++	p, _ := s.filename(key)
++	fi, _ := os.Stat(p)
++	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0600 {
++		t.Fatal(fi.Mode())
++	}
++}
++func TestStationChatRejectsSymlink(t *testing.T) {
++	if runtime.GOOS == "windows" {
++		t.Skip("symlink privilege")
++	}
++	root := t.TempDir()
++	outside := filepath.Join(root, "outside")
++	if os.Mkdir(outside, 0700) != nil {
++		t.Fatal("mkdir")
++	}
++	dir := filepath.Join(root, "link")
++	if err := os.Symlink(outside, dir); err != nil {
++		t.Fatal(err)
++	}
++	s := Store{dir}
++	if _, err := s.Load(Scope("a", "b")); err == nil {
++		t.Fatal("followed directory symlink")
++	}
++	if s.Reset(Scope("a", "b")) == nil {
++		t.Fatal("wrote through symlink")
++	}
++	files, _ := os.ReadDir(outside)
++	if len(files) != 0 {
++		t.Fatal("outside changed")
++	}
++}
++func TestStationChatCommands(t *testing.T) {
++	for text, want := range map[string]string{"Начни новый чат!": "new", "начни новый разговор": "new", "забудь этот разговор": "forget", "сбрось контекст": "forget", "продолжи последний чат колонки": "station", "забудь этот чат": "forget", "Расскажи про новый чат": ""} {
++		if got := Command(text); got != want {
++			t.Fatal(text, got)
++		}
 +	}
 +}
