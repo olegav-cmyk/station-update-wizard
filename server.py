@@ -267,6 +267,11 @@ class Application:
         except Exception as e:
             from applications import expert
             self.error=str(e) if isinstance(e,(WizardError,expert.WizardError)) else 'Операция остановлена ('+type(e).__name__+'). Проверьте сведения в карточке станции.'
+            if action in ['initial-prepare','experimental-prepare','root-prepare','root-start','root-restart','root-stop']:
+                from root_diagnostics import record_operation_failure
+                router=self.settings.get('router',{})
+                log=record_operation_failure(self.private,e,action,{'station_ip':host,'lan_ip':b.get('lan_ip'),'manual_dns':b.get('manual_dns'),'router_address':router.get('address'),'router_type':router.get('type')})
+                if log:self.error+=' Подробности: '+log
             if host in self.providers.sessions and self.providers.sessions[host].get('status')!='complete':self.providers.sessions[host].update(status='error',message=self.error);self.providers.sessions[host].pop('url',None)
             if action in ['update-station','check-update-access']:
                 try:self.refresh([host])

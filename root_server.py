@@ -33,7 +33,7 @@ def check_ports(publish,dhcp=False):
         with socket.socket(socket.AF_INET,kind) as sock:sock.bind(('0.0.0.0',port))
 
 def run(path):
-    path=Path(path);session=json.loads(path.read_text(encoding='utf-8'));validate_host(session['station_ip']);validate_host(session['lan_ip']);from model_adapters import MODELS as EXPERIMENTAL
+    path=Path(path);session=json.loads(path.read_text(encoding='utf-8'));validate_host(session['station_ip']);validate_host(session['lan_ip'],'этого ПК');from model_adapters import MODELS as EXPERIMENTAL
     require(session['platform'] in (EXPERIMENTAL if session.get('mode')=='adb-only' else CATALOG['models']),'Неизвестная модель Root.')
     kit=Path(session['kit']);root=path.parent;lock=threading.RLock();state={'factory':'','streaming':False,'listening':False,'message':'Запуск стенда','helper_revision':HELPER_REVISION,'dhcp_requested':bool(session.get('target_dhcp')),'heartbeat':time.time()}
     def publish(**data):

@@ -24,9 +24,11 @@ def instances(text):
     return rows
 
 class ZTE:
+    protocol='lua-xml'
     def __init__(self,settings):
-        self.settings=settings;self.base='http://'+validate_host(settings.get('address',''));self.token=''
-        self.http=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),NoRedirect())
+        self.settings=settings;self.base='http://'+validate_host(settings.get('address',''),'роутера ZTE');self.token=''
+        self.cookies=http.cookiejar.CookieJar()
+        self.http=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(self.cookies),NoRedirect())
     def send(self,path,data=None,extra=None):
         require(path in ['/',DHCP,HOSTS,'/?_type=loginData&_tag=login_entry','/?_type=loginData&_tag=login_token','/?_type=menuView&_tag=lanMgrIpv4'],'Неизвестный запрос ZTE.')
         headers={'User-Agent':'Mozilla/5.0','Referer':self.base+'/','X-Requested-With':'XMLHttpRequest',**(extra or {})}
@@ -38,6 +40,9 @@ class ZTE:
         return text
     def login(self):
         page=self.send('/');require(bool(re.search('F680',html.unescape(page),re.I)),'ZTE F680 не подтверждён на странице входа. Другая модель требует отдельного алгоритма.')
+        if re.search('Frm_Logintoken|Frm_Loginchecktoken',page):
+            from zte_legacy import LegacyZTE
+            return LegacyZTE(self.settings,self.http,self.cookies).login(page)
         try:
             entry=json.loads(self.send('/?_type=loginData&_tag=login_entry'))
             require(int(entry.get('lockingTime') or 0)==0,'Вход ZTE временно заблокирован. Дождитесь окончания блокировки.')
@@ -60,7 +65,7 @@ class ZTE:
         native={k:selected[0][k] for k in [*FIELDS,'_InstID'] if k in selected[0]};native.setdefault('_InstID','IGD')
         require(native['ServerEnable'] in ['0','1'],'Не распознан переключатель DHCP ZTE.')
         require(native['SubnetMask']=='255.255.255.0' or native['SubMask']=='255.255.255.0','ZTE-режим поддерживает LAN /24.')
-        gateway=validate_host(native['IPAddr']);low=validate_host(native['MinAddress']);high=validate_host(native['MaxAddress'])
+        gateway=validate_host(native['IPAddr'],'шлюза DHCP роутера ZTE');low=validate_host(native['MinAddress'],'начала диапазона DHCP роутера ZTE');high=validate_host(native['MaxAddress'],'конца диапазона DHCP роутера ZTE')
         require(gateway.rsplit('.',1)[0]==low.rsplit('.',1)[0]==high.rsplit('.',1)[0],'Диапазон DHCP ZTE выходит за LAN.')
         return {'gateway':gateway,'start':int(low.split('.')[-1]),'end':int(high.split('.')[-1]),'leasetime':native['LeaseTime'],'ignore':'0' if native['ServerEnable']=='1' else '1','native':native}
     def devices(self):
@@ -69,7 +74,7 @@ class ZTE:
     def disabled(self,before):return {**before,'ignore':'1','native':{**before['native'],'ServerEnable':'0'}}
     def write(self,native):
         require(set(native)==set(FIELDS+['_InstID']),'Неподдержанная форма DHCP ZTE.')
-        data={**native,'IF_ACTION':'Apply','IF_URL_HOST':validate_host(self.settings['address']),'_sessionTOKEN':self.token}
+        data={**native,'IF_ACTION':'Apply','IF_URL_HOST':validate_host(self.settings['address'],'роутера ZTE'),'_sessionTOKEN':self.token}
         body=urllib.parse.urlencode(data,quote_via=urllib.parse.quote,safe="~!*'()").encode()
         signature=base64.b64encode(PKCS1_v1_5.new(self.key).encrypt(hashlib.sha256(body).hexdigest().encode())).decode()
         answer=self.send(DHCP,body,{'Check':signature,'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'})
@@ -81,7 +86,13 @@ class ZTE:
 
 class ZTEDNS(XiaomiDNS):
     mode='zte-stock';client_type=ZTE;state_filename='zte-dhcp.json'
+    def inspect(self,host):
+        client,state=super().inspect(host)
+        state.update(protocol=getattr(client,'protocol','lua-xml'),router_info={k:v for k,v in getattr(client,'info',{}).items() if k in ['hardware','firmware','bootloader']})
+        return client,state
     def public(self):
         result=super().public()
-        for item in result.values():item['message']=item.get('message','').replace('Xiaomi','ZTE')
+        for host,item in result.items():
+            item['message']=item.get('message','').replace('Xiaomi','ZTE')
+            item.update({k:self.sessions[host][k] for k in ['protocol','router_info'] if k in self.sessions[host]})
         return result

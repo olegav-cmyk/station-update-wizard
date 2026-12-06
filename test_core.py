@@ -59,6 +59,11 @@ class GuardTests(unittest.TestCase):
         for host in ['127.0.0.1','8.8.8.8','example.com','169.254.1.1','::1']:
             with self.assertRaises(core.WizardError):core.validate_host(host)
         self.assertEqual(core.validate_host('192.168.1.20'),'192.168.1.20')
+    def test_address_validation_names_the_actual_field(self):
+        for field in ['колонки','этого ПК','роутера ZTE','начала диапазона DHCP роутера ZTE']:
+            for value in ['', '172.16.1.5\u200b','https://172.16.1.5','8.8.8.8','::1']:
+                with self.subTest(field=field,value=value),self.assertRaisesRegex(core.WizardError,field):core.validate_host(value,field)
+        self.assertEqual(core.validate_host('172.16.1.5','этого ПК'),'172.16.1.5')
     def test_launch_preserves_all_other_tasks(self):
         before={'nodes':[{'tasks':[{'arg':['--updatesd']},{'arg':['--platformd'],'custom':42}],'extra':'keep'}]}
         after=json.loads(core.disable_launch(json.dumps(before)));self.assertEqual(after['nodes'][0],{'tasks':[before['nodes'][0]['tasks'][1]],'extra':'keep'})

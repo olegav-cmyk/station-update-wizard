@@ -50,7 +50,8 @@ class ExperimentalModels:
   require(isinstance(manual_dns,bool),'Неверный способ настройки DNS.')
   from rooting import CATALOG,extract_checked
   from core import validate_host
-  p=self.target(host,True);model=MODELS[p['experimental_adapter']];validate_host(lan_ip)
+  validate_host(host);p=self.target(host,True);model=MODELS[p['experimental_adapter']]
+  lan_ip=validate_host(lan_ip.strip() if isinstance(lan_ip,str) else lan_ip,'этого ПК')
   require(model['route'] in ['dns','dns-usb','ca'],'У этой модели отдельный внешний/Android-маршрут; локальный сервер мастера не запускается.')
   require(lan_ip!=host,'В поле адреса компьютера указан адрес колонки. Укажите отдельный LAN IPv4-адрес ПК.')
   require(lan_ip in [n.get('address') for n in self.app.networks],'Мастер не подтвердил этот адрес на сетевом интерфейсе ПК. Заполните настройки автоматически или укажите LAN IPv4 этого компьютера.')
@@ -160,4 +161,4 @@ echo EXPERIMENTAL_SSH_WRITTEN
  def report(self,host):
   p=self.target(host);s=self.sessions.get(host,{});f=s.get('facts',{});d=self.app.coordinator.devices.get(host,{})
   # Construct an allowlisted report, never redact arbitrary private logs by regex.
-  return {'schema':1,'wizard':'0.8.18','community':'Испытатели Алисы AI','adapter':p['experimental_adapter'],'source':next(x['source'] for x in catalog() if x['key']==p['experimental_adapter']),'phase':s.get('phase'),'facts':{k:f.get(k) for k in ['adapter','firmware','architecture','root','android','compatible_tokens','markers','ssh_ready','reasons','voice','ca_ready']},'root_filesystem':{k:f.get('mount',{}).get(k) for k in ['type','readonly']},'inventory':{k:d.get(k) for k in ['firmware','root','ssh_connected','ota_blocked','bridge','programs_verified']},'voice_test':'Тестер дописывает результат: штатная Алиса; каждый помощник; 24×18=432, +10=442; перезагрузка.','privacy':'IP, MAC, device_id, аккаунты, ключи, пароли, сырые журналы и разговоры не включены.'}
+  return {'schema':1,'wizard':'0.8.19','community':'Испытатели Алисы AI','adapter':p['experimental_adapter'],'source':next(x['source'] for x in catalog() if x['key']==p['experimental_adapter']),'phase':s.get('phase'),'facts':{k:f.get(k) for k in ['adapter','firmware','architecture','root','android','compatible_tokens','markers','ssh_ready','reasons','voice','ca_ready']},'root_filesystem':{k:f.get('mount',{}).get(k) for k in ['type','readonly']},'inventory':{k:d.get(k) for k in ['firmware','root','ssh_connected','ota_blocked','bridge','programs_verified']},'voice_test':'Тестер дописывает результат: штатная Алиса; каждый помощник; 24×18=432, +10=442; перезагрузка.','privacy':'IP, MAC, device_id, аккаунты, ключи, пароли, сырые журналы и разговоры не включены.'}

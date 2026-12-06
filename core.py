@@ -46,10 +46,10 @@ def save(path,data):
 def version(value):
     require(isinstance(value,str) and re.fullmatch(r'0\.\d+\.\d+\.\d+\.\d+\.\d{8}\.\d+',value),'Неизвестный формат полной версии прошивки.')
     return tuple(map(int,value.split('.')))
-def validate_host(host):
+def validate_host(host,field='колонки'):
     try:ip=ipaddress.ip_address(host)
-    except ValueError:raise WizardError('Укажите IPv4-адрес колонки.')
-    require(ip.version==4 and any(ip in ipaddress.ip_network(n) for n in ['10.0.0.0/8','172.16.0.0/12','192.168.0.0/16']),'Разрешены только адреса домашней сети RFC1918.')
+    except ValueError:raise WizardError('Укажите IPv4-адрес '+field+'.') from None
+    require(ip.version==4 and any(ip in ipaddress.ip_network(n) for n in ['10.0.0.0/8','172.16.0.0/12','192.168.0.0/16']),'Для '+field+' разрешён только IPv4-адрес домашней сети RFC1918.')
     return str(ip)
 def official_url(url):
     p=urllib.parse.urlsplit(url)

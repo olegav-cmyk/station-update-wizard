@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock,patch
 from types import SimpleNamespace
 from core import WizardError
-from root_diagnostics import failure_details,record_failure,merge_observed,network_failure,download_asset
+from root_diagnostics import failure_details,record_failure,merge_observed,network_failure,download_asset,record_operation_failure
 from root_server import check_ports
 from rooting import RootManager,CATALOG
 
@@ -120,5 +120,31 @@ class RootDiagnosticsTests(unittest.TestCase):
             self.assertFalse(path.exists())
             with patch('root_diagnostics.urllib.request.urlopen',return_value=io.BytesIO(b'OK')):download_asset('https://example.test',path,3,'Root-kit')
             self.assertEqual(path.read_bytes(),b'OK')
+
+    def test_root_operation_log_identifies_exact_caller_and_only_address_context(self):
+        from core import validate_host
+        with tempfile.TemporaryDirectory() as tmp:
+            try:validate_host('172.16.1.5\u200b','этого ПК')
+            except WizardError as error:
+                path=record_operation_failure(tmp,error,'experimental-prepare',{'station_ip':'172.16.1.11','lan_ip':'172.16.1.5\u200b','manual_dns':True,'password':'PRIVATE_PASSWORD','token':'PRIVATE_TOKEN'})
+            text=Path(path).read_text(encoding='utf-8');self.assertIn('Traceback',text);self.assertIn('test_root_operation_log',text);self.assertIn('experimental-prepare',text);self.assertIn('\\u200b',text)
+            self.assertIn('этого ПК',text);self.assertNotIn('PRIVATE_PASSWORD',text);self.assertNotIn('PRIVATE_TOKEN',text)
+
+    def test_root_stop_validation_error_links_immediate_private_traceback(self):
+        import threading
+        from server import Application
+        from core import validate_host
+        with tempfile.TemporaryDirectory() as tmp:
+            host='172.16.1.11';app=object.__new__(Application)
+            app.private=Path(tmp);app.coordinator=SimpleNamespace(profiles={});app.providers=SimpleNamespace(sessions={});app.settings={'router':{'type':'zte-stock','address':'172.16.1.1'}}
+            app.rooting=SimpleNamespace(stop=lambda h:validate_host('','роутера ZTE'));app.mutex=threading.RLock();app.tracked_host=host;app.station_operations={host:{'status':'running'}};app.error=''
+            app.work({'action':'root-stop','host':host})
+            self.assertIn('роутера ZTE',app.error);self.assertIn('root-operation.PRIVATE.log',app.error);self.assertFalse(app.busy)
+            text=(Path(tmp)/'diagnostics/root-operation.PRIVATE.log').read_text(encoding='utf-8');self.assertIn('root-stop',text);self.assertIn('validate_host',text)
+            self.assertEqual(json.loads((Path(tmp)/'station-operations.json').read_text())[host]['error'],app.error)
+
+    def test_root_operation_log_failure_keeps_original_error_available(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(Path,'open',side_effect=PermissionError('fixture')):
+            self.assertEqual(record_operation_failure(tmp,WizardError('original'),'root-stop'),'')
 
 if __name__=='__main__':unittest.main()

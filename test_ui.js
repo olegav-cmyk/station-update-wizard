@@ -173,6 +173,11 @@ run("$('router-type').value='openwrt';routerModeFields()");assert.equal(document
 run("state.settings={router:{type:'zte-stock',address:'192.168.1.1',web_login:'owner'}};settings()");
 assert.equal(document.getElementById('router-type').value,'zte-stock');assert.equal(document.getElementById('router-web-login').value,'owner');assert.equal(document.getElementById('router-web-login-label').hidden,false);assert.match(document.getElementById('router-web-password-label').textContent,/ZTE/);assert.equal(document.getElementById('xiaomi-web-settings').hidden,false);
 // OTA parking is visible, optional, and has a recovery action after interruption.
+run("$('root-manual-dns').checked=true;$('xiaomi-dhcp-ack').checked=true;$('root-manual-dns').onchange()");assert.equal(document.getElementById('xiaomi-dhcp-consent').hidden,true);assert.equal(document.getElementById('xiaomi-dhcp-ack').checked,false);
+run("$('root-manual-dns').checked=false;$('root-manual-dns').onchange()");assert.equal(document.getElementById('xiaomi-dhcp-consent').hidden,false);
+run("selectedHost='172.16.1.11';state={busy:false,settings:{router:{type:'zte-stock'}},root_sessions:{[selectedHost]:{manual_dns:true}},devices:[{host:selectedHost,profile:{host:selectedHost,experimental_adapter:'bergamot',experimental_consent:true}}],experimental:{models:[{key:'bergamot',route:'ca'}],sessions:{}},networks:[{address:'172.16.1.5',physical:true}]};openStation(selectedHost,true)");
+assert.equal(document.getElementById('root-manual-dns').checked,true);assert.equal(document.getElementById('root-lan').value,'172.16.1.5');assert.equal(document.getElementById('xiaomi-dhcp-consent').hidden,true);
+run("state.router_dns={[selectedHost]:{mode:'zte-stock',router_info:{hardware:'V6.0.02',firmware:'V6.0.10P2N18',bootloader:'V6.0.10P10N1'}}};const ztePanel=el('div');renderRouterDNS(ztePanel,{})");assert.match(run('ztePanel.text'),/V6.0.10P2N18/);
 run("openUpdate({name:'fixture',host:'192.168.1.20',firmware:'old',bridge:'0.8.2',update:{version:'new'}})");assert.equal(document.getElementById('park-bridge').checked,true);
 run("openUpdate({name:'fixture',host:'192.168.1.20',firmware:'old',update:{version:'new'}})");assert.equal(document.getElementById('park-bridge').checked,false);
 assert.match(actualHTML,/До возврата бинарника голосовые помощники могут быть недоступны/);

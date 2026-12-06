@@ -4,6 +4,18 @@ from pathlib import Path
 from core import save,require,WizardError
 from windows_ics import port_conflicts
 
+def record_operation_failure(directory,error,action,context=None):
+    """Keep the exact validation caller and bounded address inputs private."""
+    path=Path(directory)/'diagnostics'/'root-operation.PRIVATE.log'
+    values={k:(v[:160] if isinstance(v,str) else v if isinstance(v,(bool,type(None))) else type(v).__name__) for k,v in (context or {}).items() if k in ['station_ip','lan_ip','manual_dns','router_address','router_type']}
+    try:
+        path.parent.mkdir(parents=True,exist_ok=True)
+        with path.open('a',encoding='utf-8',newline='\n') as out:
+            out.write('\n'+time.strftime('%Y-%m-%dT%H:%M:%S%z')+' '+action+' '+json.dumps(values,ensure_ascii=True)+'\n')
+            traceback.print_exception(type(error),error,error.__traceback__,file=out);out.flush();os.fsync(out.fileno())
+    except OSError:return ''
+    return str(path)
+
 def network_failure(folder,error,stage,url):
     folder=Path(folder);reason=getattr(error,'reason',error);host=urllib.parse.urlsplit(url).hostname or 'сеть'
     code=getattr(reason,'winerror',None) or getattr(reason,'errno',None)

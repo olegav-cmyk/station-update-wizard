@@ -31,7 +31,7 @@ class RootManager:
     def public(self):
         result={}
         for host,s in self.sessions.items():
-            item={k:v for k,v in s.items() if k in ['phase','message','platform','version','lan_ip','session_id','approved_factory']}
+            item={k:v for k,v in s.items() if k in ['phase','message','platform','version','lan_ip','manual_dns','session_id','approved_factory']}
             state=Path(s['directory'])/'observed.json'
             if state.exists():
                 try:
@@ -53,7 +53,7 @@ class RootManager:
     def prepare(self,host,platform,device_id,lan_ip):
         require(not hasattr(self.app,'router_dns') or not any(s.get('status') in ['applying','configured','restore_required'] for s in self.app.router_dns.sessions.values()),'Сначала верните прежний DNS колонки.')
         require(not any(s.get('ics',{}).get('restore_required') for s in self.public().values()),'Сначала восстановите ICS предыдущей операции.')
-        validate_host(host);validate_host(lan_ip);require(platform in CATALOG['models'],'Root этой модели не реализован.')
+        validate_host(host);validate_host(lan_ip,'этого ПК');require(platform in CATALOG['models'],'Root этой модели не реализован.')
         # Preparing files/observation before a physical reset never authorizes flashing.
         detected=self.app.coordinator.devices.get(host,{}).get('platform')
         model_id=self.app.coordinator.profiles.get(host,{}).get('model_id') or self.app.coordinator.devices.get(host,{}).get('model_id')

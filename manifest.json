@@ -1,5 +1,5 @@
 {
-  "version": "0.8.18",
+  "version": "0.8.19",
   "date": "2026-12-06",
   "platforms": [
     "yandexmini_2",
@@ -7,7 +7,7 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 494,
+  "tests_passed": 515,
   "ui_status_regression_checks": 231,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
@@ -170,7 +170,7 @@
   "smartphone_hotspot_implemented": false,
   "bootstrap_environment_health_checked": true,
   "bootstrap_missing_base_auto_repair": true,
-  "ui_assertions_passed": 237,
+  "ui_assertions_passed": 244,
   "chatgpt_chat_revision": 1,
   "chatgpt_chat_default": "station",
   "chatgpt_chat_live_context_verified": true,
@@ -178,5 +178,14 @@
   "frontend_version_from_page": true,
   "release_checks_frontend_version": true,
   "experimental_manual_dns_router_bypass": true,
-  "root_download_stage_diagnostics": true
+  "root_download_stage_diagnostics": true,
+  "root_address_field_diagnostics": true,
+  "root_operation_private_traceback": true,
+  "zte_gch_v6_experimental": true,
+  "zte_gch_v6_hardware_tested": false,
+  "zte_gch_v6_target": {
+    "hardware": "V6.0.02",
+    "firmware": "V6.0.10P2N18",
+    "bootloader": "V6.0.10P10N1"
+  }
 }

@@ -54,7 +54,7 @@ class Configuration:
                 require(set(incoming)<=set(['go_path','module_cache']) and all(isinstance(v,str) for v in incoming.values()),'Неверные настройки сборки Bridge.')
             self.data.setdefault(key,{}).update(incoming)
         router=self.data['router']
-        if router.get('address'):validate_host(router['address'])
+        if router.get('address'):validate_host(router['address'],'роутера')
         require(1<=int(router.get('port',22))<=65535,'Неверный SSH-порт роутера.')
         require(bool(re.fullmatch(r'[A-Za-z0-9_]+',router.get('lan_interface','lan'))),'Неверное имя LAN-интерфейса OpenWrt.')
         if self.data['default_ssh'].get('port'):require(1<=int(self.data['default_ssh']['port'])<=65535,'Неверный SSH-порт.')

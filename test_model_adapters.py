@@ -149,6 +149,23 @@ class ManagerTests(unittest.TestCase):
     m=self.manager(tmp);m.app.networks=[{'address':'172.16.1.5'}]
     with patch('experimental.download_asset') as download,self.assertRaisesRegex(WizardError,'адрес'):m.prepare_server(HOST,address,manual_dns=True)
     download.assert_not_called()
+ def test_pc_validation_never_blames_station_for_missing_or_malformed_pc_ip(self):
+  for address in ['', '172.16.1.5\u200b']:
+   with self.subTest(address=address),tempfile.TemporaryDirectory() as tmp:
+    m=self.manager(tmp);m.app.networks=[{'address':'172.16.1.5'}]
+    with patch('experimental.download_asset') as download,self.assertRaisesRegex(WizardError,'этого ПК') as raised:m.prepare_server(HOST,address,manual_dns=True)
+    self.assertNotIn('колонки',str(raised.exception));download.assert_not_called()
+ def test_reported_zte_addresses_reach_root_launcher_without_router_access(self):
+  import os
+  if os.name!='nt':self.skipTest('Windows Root launcher')
+  from rooting import CATALOG,RootManager
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);host='172.16.1.11';m.app.coordinator.profile({'host':host,'device_id':ID,'experimental_adapter':'bergamot','experimental_consent':True})
+   adb=Path(tmp)/'adb.exe';adb.touch();m.app.settings={'adb':str(adb),'router':{'type':'zte-stock','address':''}};m.app.networks=[{'address':'172.16.1.5'}]
+   root=RootManager(m.app);m.app.rooting=root;root.wait_ready=MagicMock();m.app.router_dns.plan_helper=MagicMock(side_effect=AssertionError('Router must not be accessed'))
+   with patch('experimental.download_asset'),patch('rooting.extract_checked'),patch('experimental.sha',return_value=CATALOG['oauth_sha256']),patch('rooting.subprocess.run',return_value=SimpleNamespace(returncode=0)) as launcher:m.prepare_server(host,'172.16.1.5',manual_dns=True)
+   launcher.assert_called_once();m.app.router_dns.plan_helper.assert_not_called();root.wait_ready.assert_called_once_with(host)
+   self.assertEqual(root.sessions[host]['station_ip'],host);self.assertEqual(root.sessions[host]['lan_ip'],'172.16.1.5');self.assertTrue(root.sessions[host]['manual_dns'])
  def test_adb_or_router_network_failure_names_correct_stage(self):
   import urllib.error
   from rooting import CATALOG

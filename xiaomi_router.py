@@ -20,7 +20,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class MiWiFi:
     def __init__(self,settings):
-        self.settings=settings;self.base='http://'+validate_host(settings.get('address',''));self.token=''
+        self.settings=settings;self.base='http://'+validate_host(settings.get('address',''),'роутера Xiaomi');self.token=''
         self.opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
     def request(self,path,data=None,raw=False):
         url=self.base+path
