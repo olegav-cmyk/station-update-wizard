@@ -88,10 +88,14 @@ class WifiManager:
         require(not session.get('repeat'),'Повтор уже запрошен; дождитесь передачи.')
         session['repeat']=True
     def check(self,host,ssid,cidr):
-        profile=self.target(host);found=observe(profile,ssid,cidr)
+        profile=self.target(host);found=self.observe(profile,ssid,cidr)
         if found:self.finish(host,ssid,found,already=True)
         else:self.sessions[host]={'status':'not_found','message':'Выбранная Станция в сети пока не подтверждена. Открытый порт или чужое устройство не считаются успехом.'}
         return found
+    def observe(self,profile,ssid,cidr):
+        phone=getattr(self.app,'phone',None)
+        if phone and phone.sessions.get(profile['host'],{}).get('phase') in ['starting','running']:return phone.observe(profile['host'],ssid,cidr)
+        return observe(profile,ssid,cidr)
     def target(self,host):
         require(host in self.app.coordinator.profiles,'Сначала сохраните карточку выбранной Станции.')
         p=dict(self.app.coordinator.profiles[host]);require(p.get('model_id') in ['YNDX-00020','YNDX-00021','YNDX-00051'],'Звуковая настройка доступна для проверенных моделей Станций.')
@@ -138,7 +142,7 @@ class WifiManager:
             while time.monotonic()<deadline:
                 require(not session.get('cancel'),'Настройка Wi-Fi остановлена. Повторное подключение не запускается.')
                 if session.pop('repeat',False):started=transmit();deadline=time.monotonic()+300
-                found=observe(profile,ssid,cidr)
+                found=self.observe(profile,ssid,cidr)
                 if session.get('repeat'):continue
                 if found:
                     session.update(status='verifying_account',message='Настоящий код Яндекса передан, LAN найдена. Проверяем сведения аккаунта…')

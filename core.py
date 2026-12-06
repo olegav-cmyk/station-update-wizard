@@ -119,13 +119,15 @@ def verify_package(path,platform,crc_expected=None):
     return {'sha256':sha(path),'crc32':crc&0xffffffff,'bytes':total,'signature':'RSA-PSS/SHA-256: проверена','components':len(entries)-1}
 
 class Device:
-    def __init__(self,profile):self.p=profile;self.client=None
+    def __init__(self,profile,direct=False):self.p=profile;self.client=None;self.direct=direct
     def __enter__(self):
         p=self.p;validate_host(p['host']);self.client=paramiko.SSHClient()
         key=os.path.expandvars(os.path.expanduser(p['key']));known=os.path.expandvars(os.path.expanduser(p['known_hosts']))
         require(Path(key).is_file() and Path(known).is_file(),'Укажите существующие SSH-ключ и known_hosts.')
         self.client.load_host_keys(known);self.client.set_missing_host_key_policy(paramiko.RejectPolicy())
-        sock=socket.create_connection((p['host'],int(p.get('port',2222))),timeout=7)
+        from phone_transport import endpoint
+        target=(None if self.direct else endpoint(p['host'],'ssh',p.get('device_id'))) or (p['host'],int(p.get('port',2222)))
+        sock=socket.create_connection(target,timeout=7)
         alias=p.get('alias') or f"[{p['host']}]:{p.get('port',2222)}"
         try:self.client.connect(alias,port=22,username=p.get('username','root'),key_filename=key,sock=sock,timeout=8,banner_timeout=8,auth_timeout=8,allow_agent=True,look_for_keys=False)
         except Exception:sock.close();self.client.close();raise WizardError('SSH не подключён: проверьте ключ, доверенный HostKeyAlias и доступность устройства.')
@@ -187,7 +189,9 @@ class Device:
         return {'device_id':m[1],'platform':platform,'model':MODELS[platform]['name'],'firmware':actual,'host':self.p['host'],'bridge':self.run('if test -f /data/opt/quasar-bridge/app/VERSION; then cat /data/opt/quasar-bridge/app/VERSION; fi').decode().strip()}
 
 class ADB:
-    def __init__(self,exe,host):self.exe=str(exe);self.serial=validate_host(host)+':5555';self.diagnostics_path=None;self.diagnostics=[]
+    def __init__(self,exe,host):
+        from phone_transport import endpoint
+        self.exe=str(exe);host=validate_host(host);target=endpoint(host,'adb');self.serial=('127.0.0.1:'+str(target[1])) if target else host+':5555';self.diagnostics_path=None;self.diagnostics=[]
     def note(self,record):
         self.diagnostics.append({'time':time.time(),**record})
         if self.diagnostics_path:save(self.diagnostics_path,{'serial':self.serial,'events':self.diagnostics[-30:]})

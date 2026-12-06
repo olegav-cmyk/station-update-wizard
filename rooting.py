@@ -31,11 +31,16 @@ class RootManager:
     def public(self):
         result={}
         for host,s in self.sessions.items():
-            item={k:v for k,v in s.items() if k in ['phase','message','platform','version','lan_ip','manual_dns','session_id','approved_factory']}
+            item={k:v for k,v in s.items() if k in ['phase','message','platform','version','lan_ip','manual_dns','session_id','approved_factory','transport']}
             state=Path(s['directory'])/'observed.json'
             if state.exists():
                 try:
                     observed=json.loads(state.read_text(encoding='utf-8'))
+                    if s.get('transport')=='phone-usb':
+                        phone=getattr(self.app,'phone',None);ready=phone.public()['sessions'].get(host,{}) if phone else {}
+                        alive=process_alive(observed.get('pid')) is not False
+                        item.update({k:v for k,v in observed.items() if k!='heartbeat'});item.update(listening=bool(observed.get('listening') and ready.get('ready') and alive),streaming=bool(observed.get('streaming') and alive),helper_current=observed.get('helper_revision')==HELPER_REVISION,adb_available=phone.adb_available(host) if phone else False)
+                        result[host]=item;continue
                     cache=getattr(self,'health_cache',{});key=(observed.get('pid'),observed.get('listening'),state.stat().st_mtime)
                     previous=cache.get(host,{})
                     if previous.get('key')!=key or time.monotonic()-previous.get('at',0)>3:
@@ -87,6 +92,8 @@ class RootManager:
     def start(self,host,stop_ics=False):
         require(isinstance(stop_ics,bool),'Неверное подтверждение остановки ICS.')
         s=self.sessions[host];require(s['phase'] in ['prepared','stopped'],'Сначала подготовьте образ Root.');require(os.name=='nt','Root-стенд этой версии запускается из Windows.')
+        if s.get('transport')=='phone-usb':
+            require(self.app.phone.live(host),'Сначала запустите USB-сеть телефона в шаге 1.');self.app.phone.start_root(host);s.update(phase='running',approved_factory='');save(Path(s['directory'])/'session.json',s);return
         require(not self.public().get(host,{}).get('listening'),'Предыдущий стенд ещё останавливается.')
         require(not any(lease_status(x['directory']).get('restore_required') for x in self.sessions.values()),'Сначала восстановите ICS после предыдущего запуска.')
         folder=Path(s['directory']);fw=Path(s['kit'])/'firmware'/s['platform']/(s['version']+'.zip')
@@ -139,6 +146,7 @@ class RootManager:
     def approve(self,host,factory,confirmation,ack):
         s=self.sessions[host];require(s.get('mode')!='adb-only','Этот сервер не выдаёт прошивки.');require(s['phase']=='running','Root-стенд не запущен.');observed=json.loads((Path(s['directory'])/'observed.json').read_text(encoding='utf-8'))
         live=self.public().get(host,{});require(live.get('listening') and live.get('helper_current'),'Перезапустите наблюдение: нужен работающий стенд текущей версии.')
+        if s.get('transport')=='phone-usb':require(self.app.phone.admitted(host),'Единственная выбранная колонка и USB-маршрут не подтверждены. Запись запрещена.')
         require(ack is True and confirmation==s['version'],'Подтвердите последствия сброса и полную версию образа.')
         require(factory==observed.get('factory') and observed.get('device_id')==s['device_id'] and observed.get('platform')==s['platform'],'Нет подтверждённого запроса выбранной колонки.')
         require(factory in CATALOG['models'][s['platform']]['known_factory'],'Эта заводская версия не проверена. Автоматическая запись запрещена.')
@@ -146,10 +154,13 @@ class RootManager:
     def stop(self,host):
         s=self.sessions[host];observed=self.public().get(host,{})
         require(not observed.get('streaming'),'Передача прошивки идёт: остановка стенда сейчас запрещена.')
+        if s.get('transport')=='phone-usb':self.app.phone.stop_root(host);return
         if hasattr(self.app,'router_dns'):self.app.router_dns.restore_if_active(host)
         s.update(phase='stopped',approved_factory='',message='Стенд остановлен. Верните штатный DNS колонки на роутере.');save(Path(s['directory'])/'session.json',s);(Path(s['directory'])/'stop.request').touch()
     def restart_observation(self,host,stop_ics=False):
         s=self.sessions[host];observed=self.public().get(host,{})
+        if s.get('transport')=='phone-usb':
+            require(not s.get('approved_factory') and not observed.get('streaming'),'Перезапуск после разрешения прошивки запрещён.');self.stop(host);self.start(host);return
         if getattr(self,'app',None):require(self.app.router_dns.sessions.get(host,{}).get('mode') not in ['xiaomi-stock','zte-stock'] or self.app.router_dns.sessions[host].get('status') not in ['applying','configured','restore_required'],'Сначала верните DHCP роутера кнопкой остановки подготовки, затем подготовьте заново.')
         require(not s.get('approved_factory') and not observed.get('streaming'),'Перезапуск наблюдения запрещён после разрешения прошивки.')
         folder=Path(s['directory']);lease=lease_status(folder)
@@ -169,6 +180,7 @@ class RootManager:
         else:self.start(host)
     def restore_station_dns(self,host,profile):
         """Keep the helper alive until the station has stopped using its temporary DNS."""
+        if self.sessions.get(host,{}).get('transport')=='phone-usb':return
         dns=getattr(self.app,'router_dns',None);s=self.sessions.get(host)
         if not dns or not s:return
         active=dns.sessions.get(host,{}).get('status') in ['applying','configured','restore_required']
@@ -188,7 +200,8 @@ class RootManager:
             time.sleep(2)
         raise WizardError('DNS на роутере возвращён, но колонка ещё использует временный DNS или не разрешает имена. Стенд оставлен включённым; проверьте подключение перед его остановкой.')
     def finish(self,host):
-        require(reachable(host,5555),'ADB колонки пока недоступен. Сначала завершите установку проверенного Root-образа и дождитесь включения ADB; одно подключение к Wi-Fi Root не устанавливает.')
+        phone=getattr(self,'sessions',{}).get(host,{}).get('transport')=='phone-usb'
+        require(self.app.phone.adb_available(host) if phone else reachable(host,5555),'ADB колонки пока недоступен. Сначала завершите установку проверенного Root-образа и дождитесь включения ADB; одно подключение к Wi-Fi Root не устанавливает.')
         app=self.app;s=self.sessions.get(host);adb=ADB(app.settings['adb'],host);adb.connect();cmd=adb.shell('cat /proc/cmdline').decode();m=re.search(r'(?:^|\s)androidboot\.deviceid=([A-Za-z0-9_-]+)',cmd);require(m is not None,'Не прочитан ID колонки.')
         if s:require(m[1]==s['device_id'],'ADB принадлежит другой колонке.')
         expected=app.coordinator.profiles.get(host,{}).get('device_id')

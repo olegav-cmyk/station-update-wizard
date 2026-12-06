@@ -41,10 +41,10 @@ class InitialSetup:
             elif not s.get('factory'):reason='Ожидается запрос заводской прошивки от станции. Завершите настройку в шаге 2. Если уже настроили её, переподключите Wi-Fi без нового заводского сброса.'
             elif not s.get('factory_supported'):reason='Эта заводская прошивка пока не поддержана. Запись заблокирована: '+s['factory']
             elif s.get('streaming'):reason='Идёт передача прошивки. Не отключайте питание.'
-            wants_dhcp=self.app.settings.get('router',{}).get('type') in ['xiaomi-stock','zte-stock']
+            wants_dhcp=s.get('transport')!='phone-usb' and self.app.settings.get('router',{}).get('type') in ['xiaomi-stock','zte-stock']
             network_ready=not wants_dhcp or bool(s.get('dhcp_ready') and self.app.router_dns.sessions.get(host,{}).get('status')=='configured')
             if wants_dhcp and s.get('listening') and not network_ready and not done and not s.get('approved_factory') and not s.get('streaming'):reason='Повторите подготовку в шаге 1: нужен локальный сервер с временным DHCP.'
-            out[host]={'supported':supported,'platform':platform,'target':version,'pc_ip':self.pc_address(host),
+            out[host]={'supported':supported,'platform':platform,'target':version,'pc_ip':self.pc_address(host),'network_method':self.plans.get(host,{}).get('network_method','router'),
                 'done':done,'manual_dns':bool(self.plans.get(host,{}).get('manual_dns')),'prepare_reason':prepare_reason,'can_prepare':not prepare_reason,
                 'install_reason':reason,'can_install':not reason,'can_finish':bool(s.get('adb_available') and not s.get('streaming') and not done),
                 'can_resume':bool(s.get('approved_factory') and not done),
@@ -54,7 +54,8 @@ class InitialSetup:
     def set(self,host,**values):
         self.plans.setdefault(host,{}).update(values,updated=time.time());save(self.path,self.plans)
         if values.get('message'):self.app.event('setup',{'host':host,'message':values['message']})
-    def prepare(self,host,lan_ip='',manual_dns=False,stop_ics=False):
+    def prepare(self,host,lan_ip='',manual_dns=False,stop_ics=False,phone_serial=''):
+        if phone_serial:return self.app.phone.prepare(host,phone_serial)
         require(isinstance(stop_ics,bool),'Неверное подтверждение остановки ICS.')
         app=self.app;p,d,platform,device_id=self.target(host);require(host in self.public(),'Сначала сохраните карточку станции.')
         require(not self.public()[host]['prepare_reason'],self.public()[host]['prepare_reason'])
@@ -65,6 +66,8 @@ class InitialSetup:
         if not manual_dns:require(app.settings.get('router',{}).get('address'),'Укажите роутер в настройках шага 1 или выберите ручную настройку DNS.')
         self.set(host,phase='preparing',message='Подготавливаем образ .369 и локальную передачу. Прошивка станции пока не разрешена.',manual_dns=manual_dns)
         s=app.rooting.sessions.get(host)
+        if s and s.get('transport')=='phone-usb' and app.phone.sessions.get(host,{}).get('phase')=='stopped':
+            app.rooting.sessions.pop(host);s=None
         if s:
             require(s['device_id']==device_id and s['platform']==platform and s['lan_ip']==lan_ip and s['version']==CATALOG['models'][platform]['version'],'Подготовленный образ относится к другому устройству или LAN-адресу. Остановите подготовку в дополнительных настройках.')
         else:app.rooting.prepare(host,platform,device_id,lan_ip)
@@ -109,7 +112,7 @@ class InitialSetup:
                 if s.get('adb_available') and not s.get('streaming') and self.ready(host):
                     self.set(host,message='Станция загрузила .369. Сохраняем оригиналы, закрепляем Root и SSH, отключаем OTA и проверяем перезагрузку.')
                     self.app.rooting.finish(host);self.app.refresh([host])
-                    network='Верните ручную настройку DNS на роутере.' if self.plans.get(host,{}).get('manual_dns') else 'DNS возвращён.'
+                    network='USB-сеть остаётся включённой для управления колонкой. После установки программ переведите её в домашнюю Wi-Fi-сеть и остановите телефонную сеть.' if self.plans.get(host,{}).get('network_method')=='phone-usb' else 'Верните ручную настройку DNS на роутере.' if self.plans.get(host,{}).get('manual_dns') else 'DNS возвращён.'
                     self.set(host,phase='complete',message='.369, Root и SSH проверены. OTA отключено. '+network+' Теперь можно обновить прошивку в шаге 4.');return
                 require(s.get('listening') or s.get('streaming'),'Локальная передача недоступна. Установка не подтверждена; проверьте подключение и дополнительные настройки шага 3.')
                 message='Станция скачивает .369. Не отключайте питание.' if s.get('streaming') else 'Ждём запроса прошивки, установки и загрузки Root. SSH будет настроен автоматически после появления ADB.'

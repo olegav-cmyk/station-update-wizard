@@ -6,6 +6,7 @@ class RestartError(ValueError):pass
 
 def idle(state):
     if not isinstance(state,dict) or state.get('busy') is not False or state.get('operation'):raise RestartError('Сервер занят или его состояние неизвестно. Перезапуск отложен.')
+    if any(s.get('phase') in ['preparing','starting','running','stopping','recovery_required'] for s in state.get('phone',{}).get('sessions',{}).values()):raise RestartError('Сначала остановите USB-точку доступа или выполните возврат сети телефона в карточке станции.')
     if any(s.get('ics',{}).get('restore_required') for s in state.get('root_sessions',{}).values()):raise RestartError('Дождитесь восстановления ICS или нажмите «Восстановить ICS» в карточке станции.')
     if any(j.get('bridge_parking',{}).get('state') in ['parking','parked','restoring','returned'] for j in state.get('jobs',[])):raise RestartError('Bridge временно на ПК. Сначала верните его или завершите восстановление задания OTA.')
     completed={}

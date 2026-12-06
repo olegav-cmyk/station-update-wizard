@@ -1,5 +1,5 @@
 {
-  "version": "0.8.19",
+  "version": "0.9.0",
   "date": "2026-12-06",
   "platforms": [
     "yandexmini_2",
@@ -7,8 +7,8 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 515,
-  "ui_status_regression_checks": 231,
+  "tests_passed": 527,
+  "ui_status_regression_checks": 265,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -167,10 +167,10 @@
   ],
   "bridge_local_package_revision_checked": true,
   "root_shutdown_preserves_first_failure": true,
-  "smartphone_hotspot_implemented": false,
+  "smartphone_hotspot_implemented": true,
   "bootstrap_environment_health_checked": true,
   "bootstrap_missing_base_auto_repair": true,
-  "ui_assertions_passed": 244,
+  "ui_assertions_passed": 265,
   "chatgpt_chat_revision": 1,
   "chatgpt_chat_default": "station",
   "chatgpt_chat_live_context_verified": true,
@@ -187,5 +187,11 @@
     "hardware": "V6.0.02",
     "firmware": "V6.0.10P2N18",
     "bootloader": "V6.0.10P10N1"
-  }
+  },
+  "smartphone_hotspot_experimental": true,
+  "smartphone_hotspot_transport_hardware_verified": true,
+  "smartphone_hotspot_root_flash_hardware_verified": false,
+  "root_setup_sections_collapsible": true,
+  "root_setup_sections_auto_collapsed": true,
+  "smartphone_hotspot_integrated_hardware_tested": false
 }

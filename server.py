@@ -41,6 +41,7 @@ class Application:
         from router_dns import RouterDNS
         from initial_setup import InitialSetup
         from experimental import ExperimentalModels
+        from phone_manager import PhoneManager
         self.private=Path(private);secure_directory(self.private);self.configuration=Configuration(self.private,configuration_path);self.settings=self.configuration.data
         self.token=secrets.token_urlsafe(32);self.mutex=threading.RLock();self.busy=False;self.operation='';self.error='';self.progress={};self.discovered={};self.notice='Найдите станции — проверки выполнятся автоматически';self.networks=subnets()
         self.operation_host='';self.tracked_host=''
@@ -49,6 +50,7 @@ class Application:
         for result in self.station_operations.values():
             if result.get('status')=='running':result.update(status='interrupted',message='Связь с предыдущим процессом мастера потеряна. Проверьте сохранённое задание перед продолжением.')
         self.coordinator=Coordinator(self.private,self.event,self.configuration);self.providers=ProviderManager(self);self.rooting=RootManager(self);self.wifi=WifiManager(self);self.builder=BridgeBuilder(self);self.router_dns=RouterDNS(self);self.initial_setup=InitialSetup(self);self.experimental=ExperimentalModels(self)
+        self.phone=PhoneManager(self)
         if not self.settings['router'].get('address'):
             gateway=network_gateway(self.networks)
             if gateway:self.settings['router']['address']=gateway;self.configuration.write()
@@ -74,6 +76,7 @@ class Application:
             for h,d in devices.items():
                 d.setdefault('thumbnail',thumbnail(d));d.setdefault('suggested_profile',self.configuration.suggest(h,d.get('name','')))
             snapshot=copy.deepcopy({'version':VERSION,'graceful_shutdown':True,'busy':self.busy,'operation':self.operation,'operation_host':self.operation_host,'station_operations':self.station_operations,'error':self.error,'notice':self.notice,'progress':self.progress,'devices':list(devices.values()),'jobs':sorted(list(self.coordinator.jobs.values()),key=lambda j:j['created'],reverse=True),'networks':self.networks,'settings':self.configuration.public(),'private_directory':str(self.private),'config_path':str(self.configuration.path),'provider_sessions':self.providers.public(),'root_sessions':self.rooting.public(),'initial_setup':self.initial_setup.public(),'experimental':self.experimental.public(),'router_dns':self.router_dns.public(),'wifi_sessions':self.wifi.public(),'wifi_account':self.wifi.account.public(),'bridge_build':self.builder.public(),'compatibility':compatibility()})
+            snapshot['phone']=self.phone.public() if getattr(self,'phone',None) else {'devices':[],'sessions':{}}
             from lifecycle import shutdown_status
             snapshot['close']=shutdown_status(snapshot);return snapshot
     def start(self,body):
@@ -113,11 +116,12 @@ class Application:
         from inventory import refresh
         return refresh(self,list(dict.fromkeys(hosts)))
     def work(self,b):
-        c=self.coordinator;action=b['action'];host=b.get('host','');keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','cancel-native','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','experimental-ssh','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','bridge-build','bridge-build-install']
+        c=self.coordinator;action=b['action'];host=b.get('host','');keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','cancel-native','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','experimental-ssh','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','phone-home-check','phone-stop','phone-recover','bridge-build','bridge-build-install']
         if keep_awake:
             import ctypes
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
         try:
+            if action in ['initial-install','root-approve','native-install','update-station','install'] and getattr(self,'phone',None):self.phone.flash_ready(host)
             if c.profiles.get(host,{}).get('experimental_adapter') and action in ['install-application','update-application','install-chatgpt','configure-chatgpt','expert-mode','update-expert','install-expert','remove-application','bridge-build-install']:
                 from core import Device
                 from model_adapters import application_identity
@@ -224,8 +228,11 @@ class Application:
             elif action=='expert-login':self.providers.expert_open(host);self.notice='Аккаунт Яндекса подтверждён автоматически.'
             elif action=='install-expert':self.providers.expert_install(host);self.refresh([host]);self.notice='Алиса-Эксперт установлена и проверена.'
             elif action=='initial-prepare':
-                if not b.get('manual_dns',False):self.router_dns.authorize(host,b.get('xiaomi_ack'))
-                self.initial_setup.prepare(host,b.get('lan_ip',''),b.get('manual_dns',False),b.get('stop_ics',False));self.notice=self.initial_setup.plans[host]['message']
+                if b.get('network_method')=='phone-usb' or b.get('phone_serial'):self.phone.prepare(host,b.get('phone_serial',''))
+                else:
+                    if not b.get('manual_dns',False):self.router_dns.authorize(host,b.get('xiaomi_ack'))
+                    self.initial_setup.prepare(host,b.get('lan_ip',''),b.get('manual_dns',False),b.get('stop_ics',False))
+                self.notice=self.initial_setup.plans[host]['message']
             elif action=='root-ics-restore':self.rooting.restore_ics(host);self.notice='Служба ICS восстановлена.'
             elif action=='initial-install':self.initial_setup.install(host,b.get('factory'),b.get('confirmation'),b.get('ack'));self.notice=self.initial_setup.plans[host]['message']
             elif action=='initial-resume':self.initial_setup.resume(host);self.notice=self.initial_setup.plans[host]['message']
@@ -236,8 +243,15 @@ class Application:
                 self.notice='Запрос выбранной станции получен. Можно перейти к шагу 3.' if not setup.get('done') else 'Root и SSH уже работают. Можно перейти к обновлению или установке программ.'
             elif action=='experimental-probe':self.experimental.probe(host);self.notice='Проверка экспериментальной модели завершена.'
             elif action=='experimental-prepare':
-                if not b.get('manual_dns',False):self.router_dns.authorize(host,b.get('xiaomi_ack'))
-                self.experimental.prepare_server(host,b.get('lan_ip',''),b.get('manual_dns',False),b.get('stop_ics',False));self.notice='Сервер ADB готов; прошивка не выдаётся.'
+                if b.get('network_method')=='phone-usb' or b.get('phone_serial'):self.phone.prepare(host,b.get('phone_serial',''))
+                else:
+                    if not b.get('manual_dns',False):self.router_dns.authorize(host,b.get('xiaomi_ack'))
+                    self.experimental.prepare_server(host,b.get('lan_ip',''),b.get('manual_dns',False),b.get('stop_ics',False))
+                self.notice='Сервер ADB готов; прошивка не выдаётся.'
+            elif action=='phone-scan':self.phone.scan();self.notice='USB-телефоны проверены. Разрешите отладку на экране телефона.'
+            elif action=='phone-stop':self.phone.stop(host);self.notice=self.phone.sessions[host]['message']
+            elif action=='phone-home-check':self.phone.home_check(host,b.get('home_host',''));self.notice=self.phone.sessions[host]['message']
+            elif action=='phone-recover':self.phone.recover(host);self.notice=self.phone.sessions[host]['message']
             elif action=='experimental-ssh':self.experimental.install_ssh(host,b.get('confirmation'),b.get('ack'));self.notice='Экспериментальная установка SSH завершена.'
             elif action in ['experimental-ca-prepare','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot']:
                 import retail_ca
