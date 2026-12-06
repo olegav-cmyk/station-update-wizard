@@ -3404,3 +3404,70 @@ index 0000000..aea8e32
 +		}
 +	}
 +}
+diff --git a/cmd/quasar-bridge/config.go b/cmd/quasar-bridge/config.go
+--- a/cmd/quasar-bridge/config.go
++++ b/cmd/quasar-bridge/config.go
+@@ -200,7 +200,11 @@
+ 		return cfg, errors.New("invalid LLM URL")
+ 	}
+ 	if cfg.Mode == "hybrid" {
+-		if cfg.LLMBaseURL == "" || (!modelOptional && cfg.LLMModel == "") {
++		// Expert and the additional API providers can be installed before a
++		// primary LLM. Keep validating any partially configured primary.
++		additionalOnly := cfg.LLMBaseURL == "" && cfg.LLMModel == "" &&
++			(strings.TrimSpace(os.Getenv("QUASAR_EXPERT_SESSION")) != "" || strings.TrimSpace(os.Getenv("QUASAR_API_PROVIDERS")) != "")
++		if !additionalOnly && (cfg.LLMBaseURL == "" || (!modelOptional && cfg.LLMModel == "")) {
+ 			return cfg, errors.New("hybrid mode requires LLM URL and model")
+ 		}
+ 		if endpoint := os.Getenv("QUASAR_HOME_MCP_URL"); endpoint != "" && !validEndpoint(endpoint, "http", "https") {
+diff --git a/cmd/quasar-bridge/additional_only_test.go b/cmd/quasar-bridge/additional_only_test.go
+new file mode 100644
+--- /dev/null
++++ b/cmd/quasar-bridge/additional_only_test.go
+@@ -0,0 +1,46 @@
++package main
++
++import (
++	"os"
++	"strings"
++	"testing"
++)
++
++func TestAdditionalProvidersWithoutPrimary(t *testing.T) {
++	for _, item := range os.Environ() {
++		key, value, _ := strings.Cut(item, "=")
++		if strings.HasPrefix(key, "QUASAR_") {
++			os.Unsetenv(key)
++			t.Cleanup(func() { os.Setenv(key, value) })
++		}
++	}
++	for _, tc := range []struct {
++		name, expert, api, fields string
++		ok                        bool
++	}{
++		{"no provider", "", "", "", false},
++		{"Expert first", "/fixture/expert/session.json", "", "", true},
++		{"API first", "", "/fixture/api-providers.json", "", true},
++		{"both additional", "/fixture/expert/session.json", "/fixture/api-providers.json", "", true},
++		{"whitespace is not a provider", " ", " ", "", false},
++		{"partial primary URL", "/fixture/session.json", "", `,"llm_base_url":"https://api.example.test/v1"`, false},
++		{"partial primary model", "/fixture/session.json", "", `,"llm_model":"fixture-model"`, false},
++		{"invalid primary URL", "/fixture/session.json", "", `,"llm_base_url":"invalid","llm_model":"fixture-model"`, false},
++		{"existing primary", "/fixture/session.json", "", `,"llm_base_url":"https://api.example.test/v1","llm_model":"fixture-model"`, true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Setenv("QUASAR_EXPERT_SESSION", tc.expert)
++			t.Setenv("QUASAR_API_PROVIDERS", tc.api)
++			cfg, err := parseConfig([]byte(`{"listen":"127.0.0.1:8443","upstream":"wss://uniproxy.alice.yandex.net/uni.ws","mode":"hybrid"`+tc.fields+`}`), false)
++			if (err == nil) != tc.ok {
++				t.Fatalf("valid=%v error=%v", tc.ok, err)
++			}
++			if err == nil && tc.fields == "" && (cfg.LLMBaseURL != "" || cfg.LLMModel != "") {
++				t.Fatal("unexpected primary provider configured")
++			}
++			if err == nil && tc.name == "existing primary" && cfg.LLMModel != "fixture-model" {
++				t.Fatal("primary model changed")
++			}
++		})
++	}
++}
