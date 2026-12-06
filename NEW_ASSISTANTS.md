@@ -1,4 +1,4 @@
-# DeepSeek, Google Gemini и обновление Bridge — мастер 0.9.2
+# DeepSeek, Google Gemini и обновление Bridge — мастер 0.9.3
 
 ## Установка и обновление
 

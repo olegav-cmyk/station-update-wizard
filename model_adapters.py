@@ -30,9 +30,13 @@ def root_mount(raw):
  roots=[x.split() for x in raw.splitlines() if len(x.split())>=4 and x.split()[1]=='/']
  return {'source':roots[0][0],'type':roots[0][2],'readonly':'ro' in roots[0][3].split(',')} if len(roots)==1 else {}
 
-def identity(cmdline):
- m=re.search(r'(?:^|\s)androidboot\.deviceid=([A-Za-z0-9_-]{4,80})(?:\s|$)',cmdline)
- return m[1] if m else ''
+def identity(cmdline,adapter=None):
+ # Cucumber retail uses serialno instead of deviceid. Explicit deviceid remains
+ # authoritative; never use a serial number to bypass a mismatching deviceid.
+ values={key:re.findall(r'(?:^|\s)androidboot\.'+key+r'=([^\s]*)',cmdline) for key in ['deviceid','serialno']}
+ key='deviceid' if values['deviceid'] else 'serialno' if adapter=='cucumber' else 'deviceid'
+ found=values[key]
+ return found[0] if len(found)==1 and re.fullmatch(r'[A-Za-z0-9_-]{4,80}',found[0]) else ''
 
 def marker_paths(text):
  pairs=[('/data/quasar/activate_adb_quasmodrom','/data/quasar/activate_network_adb'),('/data/quasar_activate_adb_quasmodrom','/data/quasar_activate_network_adb')]
@@ -47,7 +51,7 @@ def summarize(raw,selected,expected_id):
  # independent firmware/hardware signals; never override another detected model.
  if not actual and selected=='yandexmini' and raw.get('device_type')=='yandexmini' and raw.get('firmware','').startswith('1.') and 'amlogic,axg' in raw.get('compatible','').replace(' ','').split('\x00'):actual='yandexmini'
  require(actual==selected,'Фактическая платформа не совпала с выбранной моделью. Запись запрещена.')
- device_id=identity(raw.get('cmdline',''));require(device_id and device_id==expected_id,'Идентификатор ADB/SSH не совпал с сохранённой станцией.')
+ device_id=identity(raw.get('cmdline',''),selected);require(device_id and device_id==expected_id,'Идентификатор ADB/SSH не совпал с сохранённой станцией.')
  require(re.fullmatch(r'[A-Za-z0-9_.-]{1,160}',raw.get('firmware','')),'Версия устройства не прочитана.')
  mount=root_mount(raw.get('mounts',''));model=MODELS[selected];markers=marker_paths(raw.get('adb_options',''))
  source=mount.get('source','');durable=mount.get('readonly') is True and ((mount.get('type')=='ubifs' and re.fullmatch(r'(?:ubi[0-9]+:[A-Za-z0-9_-]+|/dev/ubi[0-9]+_[0-9]+)',source)) or (mount.get('type')=='ext4' and re.fullmatch(r'/dev/(?:root|system|mmcblk[0-9]+p[0-9]+)',source))) and not re.search(r'/dev/(?:ram|loop)[0-9]',raw.get('resolved_root',''))

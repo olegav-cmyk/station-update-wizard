@@ -144,7 +144,11 @@ class Device:
         if p.get('device_id'):
             try:
                 cmd=self.run('cat /proc/cmdline').decode()
-                require(re.search(r'(?:^|\s)androidboot\.deviceid='+re.escape(p['device_id'])+r'(?:\s|$)',cmd),'IP принадлежит другой колонке. Проверьте подключение.')
+                if p.get('experimental_adapter'):
+                    from model_adapters import identity
+                    matched=identity(cmd,p['experimental_adapter'])==p['device_id']
+                else:matched=bool(re.search(r'(?:^|\s)androidboot\.deviceid='+re.escape(p['device_id'])+r'(?:\s|$)',cmd))
+                require(matched,'IP принадлежит другой колонке. Проверьте подключение.')
             except Exception:self.client.close();raise
         return self
     def __exit__(self,*args):

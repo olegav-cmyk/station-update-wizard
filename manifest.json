@@ -1,5 +1,5 @@
 {
-  "version": "0.9.2",
+  "version": "0.9.3",
   "date": "2026-12-06",
   "platforms": [
     "yandexmini_2",
@@ -7,7 +7,7 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 547,
+  "tests_passed": 555,
   "ui_status_regression_checks": 274,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
@@ -219,5 +219,6 @@
     "ota_disabled_after_reboot": true,
     "phone_component_revision_tested": "3",
     "phone_component_revision_shipped": "4"
-  }
+  },
+  "midi_serialno_identity_supported": true
 }

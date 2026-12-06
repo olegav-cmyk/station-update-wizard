@@ -262,3 +262,39 @@ class ApplicationBoundaryTests(unittest.TestCase):
   finally:server.shutdown();server.server_close();thread.join(2)
 
 if __name__=='__main__':unittest.main()
+
+class MidiSerialIdentityTests(unittest.TestCase):
+ def test_midi_serialno_is_validated_against_saved_identity(self):
+  r=raw();r['cmdline']='console=no_console androidboot.serialno='+ID
+  self.assertTrue(summarize(r,'cucumber',ID)['ssh_ready'])
+ def test_wrong_saved_serial_is_rejected(self):
+  r=raw();r['cmdline']='androidboot.serialno='+ID
+  with self.assertRaises(WizardError):summarize(r,'cucumber','OTHER123')
+ def test_other_models_do_not_accept_serialno(self):
+  r=raw('plum');r['cmdline']='androidboot.serialno='+ID
+  with self.assertRaises(WizardError):summarize(r,'plum',ID)
+ def test_explicit_deviceid_is_authoritative(self):
+  from model_adapters import identity
+  self.assertEqual(identity('androidboot.deviceid=OTHER123 androidboot.serialno='+ID,'cucumber'),'OTHER123')
+ def test_malformed_explicit_deviceid_does_not_fall_back(self):
+  from model_adapters import identity
+  self.assertEqual(identity('androidboot.deviceid=bad! androidboot.serialno='+ID,'cucumber'),'')
+ def test_ambiguous_serials_are_rejected(self):
+  from model_adapters import identity
+  self.assertEqual(identity('androidboot.serialno='+ID+' androidboot.serialno=OTHER123','cucumber'),'')
+ def test_serial_token_boundaries_and_format(self):
+  from model_adapters import identity
+  for cmd in ['other.androidboot.serialno='+ID,'androidboot.serialno=bad!','androidboot.serialno=','androidboot.serialno=abc']:
+   self.assertEqual(identity(cmd,'cucumber'),'')
+ def test_ssh_connection_checks_same_midi_identity(self):
+  from core import Device
+  with tempfile.TemporaryDirectory() as td:
+   key=Path(td)/'key';key.touch();known=Path(td)/'known';known.touch()
+   for adapter,expected,allowed in [('cucumber',ID,True),('cucumber','OTHER123',False),('plum',ID,False),('',ID,False)]:
+    p={'host':HOST,'key':str(key),'known_hosts':str(known),'device_id':expected,'experimental_adapter':adapter}
+    with patch('core.paramiko.SSHClient'),patch('core.socket.create_connection'),patch.object(Device,'run',return_value=('androidboot.serialno='+ID).encode()):
+     if allowed:
+      with Device(p):pass
+     else:
+      with self.assertRaises(WizardError):
+       with Device(p):pass
