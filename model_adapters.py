@@ -9,7 +9,7 @@ MODELS={
  'cucumber':dict(name='Миди',ids=[],dt=['yandex,cucumber','yandex,cucumber-dvt2'],route='dns',doc='devices/station-midi.md',note='Сначала пробуем включение ADB без смены версии. eMMC/ext4; образ Станции 2 для Миди запрещён.'),
  'plum':dict(name='Лайт 2',ids=[],dt=['yandex,station-lite2','yandex,plum'],route='ca',doc='start/retail-ca.md',note='Factory → проверка system/UBI → добавление AAA в собственный CA → обычная загрузка → SSH. Системный образ целиком не записывается.'),
  'bergamot':dict(name='Мини 3',ids=['YNDX-00027'],dt=['yandex,bergamot','yandex,bergamot-evt1'],route='ca',doc='start/retail-ca-mini3.md',note='Нужен сохранившийся factory в RAM. CA, маркеры и Wi-Fi проверяются до возврата в retail. Обновлённый retail вместо factory не принимается.'),
- 'pickle':dict(name='Мини 3 Про',ids=['YNDX-00652'],dt=['yandex,pickle','yandex,pickle-evt'],route='dns',doc='start/pickle-factory12.md',note='SSH допускается только на точной factory-12 .8 из источника. Retail .50 с непостоянным корнем не допускается.',ssh_versions=['0.12.1.8.2901568369.20250228.factory-12']),
+ 'pickle':dict(name='Мини 3 Про',ids=['YNDX-00652'],dt=['yandex,pickle','yandex,pickle-evt'],route='dns',doc='start/pickle-factory12.md',note='В источнике описан factory-12 .8. Версия не ограничивает установку: нужны постоянный RO-корень, Root, маркеры и автозапуск; RAM/overlay не принимаются.',ssh_versions=['0.12.1.8.2901568369.20250228.factory-12']),
  'orion':dict(name='Станция 3',ids=[],dt=['yandex,orion','yandex,orion-pvt'],route='external-dns',doc='devices/station-3.md',note='У локального TLS-сервера известна несовместимость CA. Получите Root ADB по DNS-маршруту источника; затем мастер проверит ext4, маркеры и SSH.'),
  'mango':dict(dt_models=['Yandex Station Mango DVT'],bridge_arch='armv7l',name='Стрит',ids=[],dt=['yandex,station-mango','yandex,mango'],route='external-dns',doc='devices/station-street.md',note='32-битное ядро. Используется отдельная сборка Bridge ARMv7 и комплектный ARM32 SSH после ABI-проверки. Работа голосового тракта требует испытания.'),
  'saturn':dict(name='Умный хаб',ids=[],dt=['yandex,saturn'],route='dns',doc='devices/yandex-hub.md',note='Нет динамика и микрофонов. Возможна проверка доступа и SSH, голосовые помощники не предлагаются.',voice=False),
@@ -58,7 +58,6 @@ def summarize(raw,selected,expected_id):
  if not durable:reasons.append('Для SSH нужен постоянный корень ubifs/ext4, исходно только для чтения; RAM/overlay не принимается.')
  if not raw.get('rcs'):reasons.append('Не подтверждён автозапуск через /etc/init.d/rcS.')
  if not markers:reasons.append('Не определены точные маркеры по штатному adb_options.inc/activate_adb.sh.')
- if model.get('ssh_versions') and raw['firmware'] not in model['ssh_versions']:reasons.append('Для этой модели разрешена только точная документированная factory-12 .8.')
  if model['route']=='ca' and 'factory-' in raw['firmware']:reasons.append('В factory сначала выполните CA-маршрут и загрузите retail; SSH устанавливается в обычную систему.')
  if raw.get('boot_to_recovery') not in ['0','']:reasons.append('Подтверждён режим recovery: закрепление SSH в нём не выполняется.')
  require(re.fullmatch(r'[0-9a-fA-F-]{8,80}',raw.get('boot_id','')),'Не прочитан идентификатор загрузки; запись не разрешается.')

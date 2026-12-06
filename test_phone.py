@@ -4,11 +4,17 @@ from types import SimpleNamespace
 from unittest.mock import Mock,patch
 from core import ADB,WizardError,save
 import phone_transport as routes
-from phone_manager import PhoneManager,usb_devices
+from phone_manager import PhoneManager,usb_devices,check_processes
 from phone_root import ingress,peer_gate
 from lifecycle import idle,RestartError
 
 class USBTests(unittest.TestCase):
+    def test_pc_relay_failure_is_distinguished_from_phone_failure(self):
+        phone=Mock();relay=Mock();phone.poll.return_value=None;relay.poll.return_value=2
+        with self.assertRaisesRegex(WizardError,'ретранслятор ПК'):check_processes(phone,relay)
+        relay.poll.return_value=None;phone.poll.return_value=2
+        with self.assertRaisesRegex(WizardError,'Телефон не подтвердил'):check_processes(phone,relay)
+        phone.poll.return_value=None;check_processes(phone,relay)
     def tearDown(self):routes._routes.clear()
     def test_usb_only_and_authorization_states(self):
         rows=usb_devices('List of devices attached\nUSB1 device product:p model:Vivo_X200 transport_id:1\nUSB2 unauthorized\n192.168.1.2:5555 device\nemulator-5554 device\n* daemon started successfully *\n')

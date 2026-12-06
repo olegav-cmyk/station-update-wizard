@@ -140,7 +140,7 @@ def ensure_bridge(app,host):
     profile=app.coordinator.profiles[host];package=package_for(app,host);manifest=json.loads((package/'manifest.json').read_text(encoding='utf-8'));archive=package/manifest.get('archive','bridge-arm64.tar.gz')
     require(sha(archive)==manifest['install_archive_sha256'],'Повреждён установочный архив Bridge.')
     with Device(profile) as d:
-        info=application_identity(d);require(info.get('experimental') or info['firmware'] in expert.SUPPORTED_FW,'Эта прошивка ещё не проверена для установки программ.')
+        info=application_identity(d)
         if info['bridge']:return
         expected_arch='armv7l' if manifest.get('architecture')=='linux-armv7' else 'aarch64'
         require(d.run('uname -m').decode().strip()==expected_arch,'Архитектура установочного пакета не совпала с ядром.')
@@ -308,7 +308,7 @@ class ProviderManager:
                 return {'expert':answer,'chatgpt':self.query(c,'спроси у чата, сколько будет два плюс два? Ответь числом.') if present else {'not_installed':True},'auth_state':'signed_in','alice_default':health.get('routing_default_route')=='yandex'}
         install=IntegratedInstaller(package_for(self.app,host),self.app.private/'expert',config,lambda name,text:self.app.event('application',{'host':host,'message':text}))
         if approved.get('experimental'):
-            install.extra_firmware={approved['firmware']};install.extra_architectures={'armv7l'} if p.get('experimental_adapter')=='mango' else set()
+            install.extra_architectures={'armv7l'} if p.get('experimental_adapter')=='mango' else set()
         try:
             result=install.apply({'host':host,'name':p.get('name',host),'port':p.get('port',2222),'known_hosts':p['known_hosts'],'host_alias':p.get('alias','')},auth,session,reboot=False)
             activate_voice(self.app,host,folder)

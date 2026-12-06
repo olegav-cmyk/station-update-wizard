@@ -7,7 +7,7 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 527,
+  "tests_passed": 532,
   "ui_status_regression_checks": 265,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
@@ -193,5 +193,8 @@
   "smartphone_hotspot_root_flash_hardware_verified": false,
   "root_setup_sections_collapsible": true,
   "root_setup_sections_auto_collapsed": true,
-  "smartphone_hotspot_integrated_hardware_tested": false
+  "smartphone_hotspot_integrated_hardware_tested": false,
+  "phone_tcp_forwarder_snapshot_fixed": true,
+  "phone_tcp_http_regression_tests_passed": true,
+  "application_firmware_allowlist": false
 }

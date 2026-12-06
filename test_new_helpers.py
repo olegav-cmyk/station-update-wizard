@@ -5,6 +5,30 @@ import api_install as api,provider_accounts as accounts,bridge_build as builds,a
 from core import WizardError,save,sha,Coordinator
 
 class APIConfigurationTests(unittest.TestCase):
+    def test_ssh_setup_does_not_reject_new_firmware_before_originals_check(self):
+        from rooting import RootManager
+        m=RootManager.__new__(RootManager);m.sessions={};m.app=Mock();m.app.settings={'adb':'fixture-adb'};m.app.private=Path('fixture');m.app.coordinator.profiles={}
+        def shell(cmd,**kwargs):
+            return {'cat /proc/cmdline':b'androidboot.deviceid=FIXTURE123','cat /system/vendor/quasar/version_full':b'0.999.1.1.9999999999.20270101.999','cat /proc/device-tree/compatible':b'yandex,station-mini2','uname -m':b'aarch64','fw_printenv -n boot_to_recovery':b'0'}[cmd]
+        class OriginalStageReached(Exception):pass
+        with patch('rooting.reachable',return_value=True),patch('rooting.ADB') as adb,patch('rooting.uuid.uuid4',side_effect=OriginalStageReached),self.assertRaises(OriginalStageReached):
+            adb.return_value.shell.side_effect=shell;m.finish('192.168.1.20')
+
+    def test_existing_bridge_has_no_firmware_version_allowlist(self):
+        from applications import ensure_bridge
+        import applications
+        app=Mock();host='192.168.1.20';app.coordinator.profiles={host:{'host':host}}
+        package=Path(__file__).parent/'vendor/expert'
+        for firmware in ['0.378.1.13.4902354484.20261130.308','0.378.1.13.4902355905.20261130.304','0.999.1.1.9999999999.20270101.999']:
+            with self.subTest(firmware=firmware),patch('applications.package_for',return_value=package),patch('applications.Device') as device,patch('applications.application_identity',return_value={'firmware':firmware,'bridge':'0.8.2','platform':'yandexmini_2'}):
+                ensure_bridge(app,host)
+                device.return_value.__enter__.return_value.put.assert_not_called()
+    def test_program_install_still_requires_actual_device_identity(self):
+        from applications import ensure_bridge
+        app=Mock();host='192.168.1.20';app.coordinator.profiles={host:{'host':host}}
+        with patch('applications.package_for',return_value=Path(__file__).parent/'vendor/expert'),patch('applications.Device'),patch('applications.application_identity',side_effect=WizardError('wrong device')),self.assertRaisesRegex(WizardError,'wrong device'):
+            ensure_bridge(app,host)
+
     def test_existing_voice_connection_never_reboots(self):
         app=Mock();app.coordinator.profiles={'192.168.1.20':{}}
         with patch.object(api,'Device') as device,patch('applications.activate_voice') as activate:

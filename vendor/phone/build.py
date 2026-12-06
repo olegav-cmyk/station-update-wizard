@@ -19,7 +19,7 @@ def main():
     for arch in ['amd64','arm64']:
         run([a.go,'build','-trimpath','-ldflags','-s -w','-o',ROOT/('phone-relay-windows-'+arch+'.exe'),'.'],cwd=ROOT/'relay',env=dict(env,GOOS='windows',GOARCH=arch,CGO_ENABLED='0'))
     files=['phone-bridge.dex','phone-relay-windows-amd64.exe','phone-relay-windows-arm64.exe']
-    manifest={'schema':1,'version':'1','android_tested':'Vivo X200 Pro / Android 17 (API 37), shell UID 2000','root_flash_hardware_tested':False,'go':'1.27.4','r8':'9.5.34','ecj':'3.46.100','sha256':{f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in files}}
+    manifest={'schema':1,'version':'2','android_tested':'Vivo X200 Pro / Android 17 (API 37), shell UID 2000','root_flash_hardware_tested':False,'go':'1.27.4','r8':'9.5.34','ecj':'3.46.100','sha256':{f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in files}}
     (ROOT/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     print(json.dumps({'built':files,'manifest':'vendor/phone/manifest.json'}))
 if __name__=='__main__':main()

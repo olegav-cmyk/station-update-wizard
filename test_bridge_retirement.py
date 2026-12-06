@@ -51,7 +51,7 @@ class RetirementTests(unittest.TestCase):
             self.run_case('space')
 
 class InstallerRetirementTests(unittest.TestCase):
-    def perform(self,reboot=True,verify_fail=False,cleanup_fail=False):
+    def perform(self,reboot=True,verify_fail=False,cleanup_fail=False,firmware=None):
         with tempfile.TemporaryDirectory() as tmp:
             package=Path(tmp);binary=b'new fixture';digest=hashlib.sha256(binary).hexdigest()
             (package/'quasar-bridge-arm64').write_bytes(binary);(package/'manifest.json').write_text(json.dumps({'binary_sha256':digest}))
@@ -59,7 +59,7 @@ class InstallerRetirementTests(unittest.TestCase):
             def command(c,cmd,*args,**kwargs):
                 commands.append(cmd)
                 if cmd=='uname -m':return b'aarch64'
-                if cmd=='cat /system/vendor/quasar/version_full':return next(iter(expert.SUPPORTED_FW)).encode()
+                if cmd=='cat /system/vendor/quasar/version_full':return (firmware or next(iter(expert.SUPPORTED_FW))).encode()
                 if cmd=='cat /data/opt/quasar-bridge/app/VERSION':return b'0.8.2'
                 if cmd.startswith('if test -f '):return b'YES'
                 if cmd=='cat /data/opt/quasar-bridge/config.json':return b'{"routing":{"rules":[],"default_route":"yandex"}}'
@@ -79,6 +79,7 @@ class InstallerRetirementTests(unittest.TestCase):
                 self.assertEqual(retire.call_count,int(reboot and not verify_fail))
                 stops=commands.count('sh /data/opt/quasar-bridge/app/control.sh stop')
                 self.assertEqual(stops,2 if verify_fail else 1)
+    def test_expert_installs_without_firmware_allowlist(self):self.perform(firmware='0.999.1.1.9999999999.20270101.999')
     def test_cleanup_after_verified_reboot(self):self.perform()
     def test_integrated_caller_must_commit_outer_checks(self):self.perform(reboot=False)
     def test_failed_update_keeps_backup(self):self.perform(verify_fail=True)

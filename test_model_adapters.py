@@ -46,8 +46,8 @@ class ModelTests(unittest.TestCase):
  def test_markers_are_read_not_guessed(self):
   self.assertEqual(marker_paths('no paths'),[]);both=raw()['adb_options']+' /data/quasar_activate_adb_quasmodrom /data/quasar_activate_network_adb';self.assertEqual(marker_paths(both),[])
  def test_old_underscore_markers_are_supported(self):self.assertEqual(marker_paths('/data/quasar_activate_adb_quasmodrom /data/quasar_activate_network_adb'),['/data/quasar_activate_adb_quasmodrom','/data/quasar_activate_network_adb'])
- def test_pickle_is_exact_version_only(self):
-  r=raw('pickle');self.assertFalse(summarize(r,'pickle',ID)['ssh_ready']);r['firmware']=MODELS['pickle']['ssh_versions'][0];self.assertTrue(summarize(r,'pickle',ID)['ssh_ready'])
+ def test_pickle_ssh_uses_structural_checks_instead_of_firmware_allowlist(self):
+  r=raw('pickle');self.assertTrue(summarize(r,'pickle',ID)['ssh_ready']);r['uid']='2000';self.assertFalse(summarize(r,'pickle',ID)['ssh_ready'])
  def test_street_uses_only_its_32bit_bridge(self):
   r=raw('mango');r['architecture']='armv7l';self.assertTrue(summarize(r,'mango',ID)['ssh_ready'])
   d=MagicMock();d.p={'host':HOST,'experimental_adapter':'mango','experimental_consent':True,'device_id':ID};d.read.return_value=b'{}'

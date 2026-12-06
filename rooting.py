@@ -208,8 +208,7 @@ class RootManager:
         if expected:require(m[1]==expected,'IP принадлежит другой Станции; установка SSH остановлена.')
         fw=adb.shell('cat '+Q+'/version_full').decode().strip();compat=adb.shell('cat /proc/device-tree/compatible').decode(errors='replace')
         platform='yandexmini_2' if ('mini2' in compat or 'mini-2' in compat) else 'yandexmidi' if 'station-midi' in compat and 'cucumber' not in compat else ''
-        from applications import expert
-        require(platform in CATALOG['models'] and fw in expert.SUPPORTED_FW,'Модель или прошивка не поддержана для закрепления Root.')
+        require(platform in CATALOG['models'],'Модель не поддержана для закрепления Root и SSH.')
         require(adb.shell('uname -m').strip()==b'aarch64','Инструменты SSH предназначены только для ARM64.')
         require(adb.shell('fw_printenv -n boot_to_recovery').strip()==b'0','Recovery ещё не завершился.')
         folder=app.private/'root-backups'/uuid.uuid4().hex;folder.mkdir(parents=True);native=folder/'native';native.mkdir()

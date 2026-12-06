@@ -1,13 +1,91 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
+	"gvisor.dev/gvisor/pkg/buffer"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
+	"io"
 	"net"
+	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+// Exercise the real forwarder lifecycle. A completed ForwarderRequest no longer
+// owns its segment, so querying its ID later in a goroutine panics.
+func TestForwarderCompletesAndServesHTTP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	makeStack := func(ip string) (*stack.Stack, *channel.Endpoint) {
+		s := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol}})
+		ep := channel.New(256, 1500, "")
+		if err := s.CreateNIC(1, ep); err != nil {
+			t.Fatal(err)
+		}
+		s.SetPromiscuousMode(1, true)
+		s.SetSpoofing(1, true)
+		addr := tcpip.AddrFrom4Slice(net.ParseIP(ip).To4())
+		if err := s.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: tcpip.AddressWithPrefix{Address: addr, PrefixLen: 24}}, stack.AddressProperties{}); err != nil {
+			t.Fatal(err)
+		}
+		s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
+		return s, ep
+	}
+	client, left := makeStack("10.254.254.1")
+	defer client.Close()
+	server, right := makeStack("10.254.254.2")
+	defer server.Close()
+	pump := func(a, b *channel.Endpoint) {
+		for {
+			packet := a.ReadContext(ctx)
+			if packet == nil {
+				return
+			}
+			view := packet.ToView()
+			inbound := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), view.AsSlice()...))})
+			b.InjectInbound(header.IPv4ProtocolNumber, inbound)
+			inbound.DecRef()
+			view.Release()
+			packet.DecRef()
+		}
+	}
+	go pump(left, right)
+	go pump(right, left)
+	relay := &Relay{}
+	sem := make(chan struct{}, 4)
+	f := tcp.NewForwarder(server, 0, 4, func(q *tcp.ForwarderRequest) { relay.forwardTCP(q, sem) })
+	server.SetTransportProtocolHandler(tcp.ProtocolNumber, f.HandlePacket)
+	for _, port := range []uint16{80, 18080} {
+		conn, err := gonet.DialTCPWithBind(ctx, client, tcpip.FullAddress{}, tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4Slice(net.ParseIP("192.0.2.123").To4()), Port: port}, ipv4.ProtocolNumber)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: test.test\r\nConnection: close\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		conn.Close()
+		if err != nil || response.StatusCode != 200 || !bytes.Contains(body, []byte("USB")) {
+			t.Fatalf("HTTP proof failed: %v, %s", err, body)
+		}
+	}
+}
 
 func query(name string, kind uint16) []byte {
 	b := []byte{0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0}

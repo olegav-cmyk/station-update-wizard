@@ -21,6 +21,10 @@ def assets_verified():
     for name,digest in m['sha256'].items():require((ASSETS/name).is_file() and sha(ASSETS/name)==digest,'Повреждён компонент USB-точки доступа: '+name)
     return m
 
+def check_processes(phone,relay):
+    require(relay.poll() is None,'USB-ретранслятор ПК остановился. Подробности в relay.PRIVATE.log; проверьте сборку мастера. Это не подтверждает неисправность телефона.')
+    require(phone.poll() is None,'Телефон не подтвердил USB-сеть. Проверьте phone.PRIVATE.log: возможны неподдерживаемые Android API, отсутствие разрешений shell или уже включённая раздача. Выполните возврат сети перед новой попыткой.')
+
 class PhoneManager:
     def __init__(self,app):
         self.app=app;self.root=app.private/'phone';self.root.mkdir(exist_ok=True);self.path=self.root/'sessions.PRIVATE.json';self.lock=threading.RLock();self.runtime={};self.devices=[]
@@ -137,7 +141,7 @@ class PhoneManager:
         self.update(host,phone_started=True)
         log=(folder/'phone.PRIVATE.log').open('ab');phone=subprocess.Popen([self.app.settings['adb'],'-P','5037','-s',serial,'shell','CLASSPATH='+remote+'/classes.dex','app_process','/system/bin','PhoneBridge','--session',remote+'/config.json'],stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0));log.close();r['phone']=phone;self.update(host,phase='starting',message='Проверяем DNS и HTTP через USB и запускаем временную точку доступа.')
         for _ in range(180):
-            require(phone.poll() is None and relay.poll() is None,'Телефон не подтвердил USB-сеть. Проверьте phone.PRIVATE.log: возможны неподдерживаемые Android API, отсутствие разрешений shell или уже включённая раздача. Выполните возврат сети перед новой попыткой.')
+            check_processes(phone,relay)
             if s.get('network_probe') is True and s.get('hotspot_ready') is True:
                 self.update(host,phase='running',started=time.time(),message='USB-сеть готова. Подключите только выбранную колонку к '+s['ssid']+'.');register(host,profile['device_id'],r['ports'],lambda:self.admitted(host),s['directory']);self.app.rooting.sessions[host]['phase']='running';save(Path(self.app.rooting.sessions[host]['directory'])/'session.json',self.app.rooting.sessions[host]);threading.Thread(target=self._adb_probe,args=(host,),daemon=True).start();threading.Thread(target=self._awake,args=(host,),daemon=True).start();return
             time.sleep(.2)

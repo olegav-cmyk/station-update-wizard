@@ -450,6 +450,27 @@ func (r *Relay) tcp(c net.Conn, id stack.TransportEndpointID) {
 	copyBoth(c, upstream)
 }
 func __itoa(n int) string { return strconv.Itoa(n) }
+func (r *Relay) forwardTCP(q *tcp.ForwarderRequest, sem chan struct{}) {
+	id := q.ID() // Complete releases q; snapshot the endpoint before completing it.
+
+	select {
+	case sem <- struct{}{}:
+	default:
+		q.Complete(true)
+		return
+	}
+	var wq waiter.Queue
+	ep, e := q.CreateEndpoint(&wq)
+	if e != nil {
+		<-sem
+		q.Complete(true)
+		return
+	}
+	q.Complete(false)
+	c := gonet.NewTCPConn(&wq, ep)
+	go func() { defer func() { <-sem }(); r.tcp(c, id) }()
+}
+
 func main() {
 	file := flag.String("config", "", "private session configuration")
 	flag.Parse()
@@ -503,7 +524,8 @@ func main() {
 	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
 	sem := make(chan struct{}, 32)
 	uf := udp.NewForwarder(s, func(q *udp.ForwarderRequest) bool {
-		if q.ID().LocalPort != 53 && q.ID().LocalPort != 123 {
+		id := q.ID()
+		if id.LocalPort != 53 && id.LocalPort != 123 {
 			return false
 		}
 		select {
@@ -526,9 +548,9 @@ func main() {
 			n, e := c.Read(b)
 			if e == nil {
 				var v []byte
-				if q.ID().LocalPort == 123 && r.gate().Admitted {
+				if id.LocalPort == 123 && r.gate().Admitted {
 					v = ntpAnswer(b[:n])
-				} else if q.ID().LocalPort == 53 {
+				} else if id.LocalPort == 53 {
 					v = r.dns(b[:n])
 				}
 				if v != nil {
@@ -539,24 +561,7 @@ func main() {
 		return true
 	})
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, uf.HandlePacket)
-	tf := tcp.NewForwarder(s, 0, 64, func(q *tcp.ForwarderRequest) {
-		select {
-		case sem <- struct{}{}:
-		default:
-			q.Complete(true)
-			return
-		}
-		var wq waiter.Queue
-		ep, e := q.CreateEndpoint(&wq)
-		if e != nil {
-			<-sem
-			q.Complete(true)
-			return
-		}
-		q.Complete(false)
-		c := gonet.NewTCPConn(&wq, ep)
-		go func() { defer func() { <-sem }(); r.tcp(c, q.ID()) }()
-	})
+	tf := tcp.NewForwarder(s, 0, 64, func(q *tcp.ForwarderRequest) { r.forwardTCP(q, sem) })
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tf.HandlePacket)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
