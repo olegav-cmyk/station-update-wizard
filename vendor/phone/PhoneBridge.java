@@ -39,7 +39,7 @@ public final class PhoneBridge {
       Class<?> config=Class.forName("android.net.wifi.SoftApConfiguration"),builder=Class.forName("android.net.wifi.SoftApConfiguration$Builder");Object b=builder.getConstructor().newInstance();
       call(b,"setSsid",new Class<?>[]{String.class},ssid);
       call(b,"setPassphrase",new Class<?>[]{String.class,int.class},password,config.getField("SECURITY_TYPE_WPA2_PSK").getInt(null));
-      call(b,"setBand",new Class<?>[]{int.class},config.getField("BAND_2GHZ").getInt(null));call(b,"setMaxNumberOfClients",new Class<?>[]{int.class},1);Object custom=call(b,"build",new Class<?>[0]);
+      call(b,"setBand",new Class<?>[]{int.class},config.getField("BAND_2GHZ").getInt(null));call(b,"setAutoShutdownEnabled",new Class<?>[]{boolean.class},false);call(b,"setMaxNumberOfClients",new Class<?>[]{int.class},1);Object custom=call(b,"build",new Class<?>[0]);
       Object rb=Class.forName("android.net.TetheringManager$TetheringRequest$Builder").getConstructor(int.class).newInstance(0);
       call(rb,"setSoftApConfiguration",new Class<?>[]{config},custom);call(rb,"setExemptFromEntitlementCheck",new Class<?>[]{boolean.class},true);call(rb,"setShouldShowEntitlementUi",new Class<?>[]{boolean.class},false);request=call(rb,"build",new Class<?>[0]);
       requestReady.accept(request);

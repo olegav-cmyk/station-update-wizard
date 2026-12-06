@@ -1,5 +1,5 @@
 """Configure official DeepSeek/Gemini APIs without changing other providers."""
-import copy,json,re,uuid
+import copy,json,re,traceback,urllib.request,urllib.error,uuid
 from core import Device,WizardError,require,save
 
 NAMES={'deepseek':'DeepSeek','gemini':'Google Gemini'}
@@ -33,8 +33,35 @@ def configure(cfg,env,providers,provider,key,model,credentials=None):
     env='\n'.join(x for x in env.splitlines() if not re.match(r'^\s*(?:export\s+)?QUASAR_API_PROVIDERS\s*=',x)).rstrip()+'\nQUASAR_API_PROVIDERS='+AUTH+'\n'
     return cfg,env,providers
 
+BALANCE_ERROR='DeepSeek подтвердил вход, но средств для запросов недостаточно (HTTP 402). Пополните баланс DeepSeek Harness/API или выберите другой способ доступа. Бесплатный веб-чат DeepSeek использует отдельное подключение.'
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):return None
+
+def check_deepseek_balance(credential):
+    # A read-only check, with no model request and no credential in a URL/log.
+    # Unknown/blocked PC networking is not evidence of a failure on the station.
+    headers={'User-Agent':'StationUpdateWizard/0.9.1'}
+    if credential['auth_mode']=='account':headers['x-dsh-auth-token']=credential['account_token']
+    else:headers['Authorization']='Bearer '+credential['api_key']
+    req=urllib.request.Request('https://api.deepseek.com/user/balance',headers=headers)
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req,timeout=12) as response:
+            raw=response.read(65537)
+            if len(raw)>65536:return None
+            result=json.loads(raw)
+        if isinstance(result,dict) and result.get('is_available') is False:raise WizardError(BALANCE_ERROR)
+        return result.get('is_available') if isinstance(result,dict) else None
+    except urllib.error.HTTPError as error:
+        if error.code==402:raise WizardError(BALANCE_ERROR) from None
+        if error.code==401:raise WizardError('DeepSeek отклонил доступ (HTTP 401). Повторите вход в аккаунт или проверьте API-ключ.') from None
+        return None
+    except WizardError:raise
+    except (OSError,ValueError):return None
+
 def install(app,host,provider,key,model,credentials=None):
-    validate_credentials(provider,key,model,credentials)
+    credential=validate_credentials(provider,key,model,credentials)
+    if provider=='deepseek':check_deepseek_balance(credential)
     from applications import ensure_bridge,install_act_support,expert,EXPERT
     manifest=json.loads((EXPERT/'manifest.json').read_text(encoding='utf-8'));require(manifest.get('api_providers_revision')==1,'В комплекте нет Bridge с поддержкой DeepSeek/Gemini.')
     ensure_bridge(app,host)
@@ -66,9 +93,10 @@ sh {BRIDGE}/app/control.sh restart
             answer=expert.Installer(EXPERT,app.private,{},lambda *a:None).query(d.client,'спроси у '+{'deepseek':'дипсика','gemini':'гемини'}[provider]+', сколько будет два плюс два? Ответь только числом.')
             require(re.sub(r'[^а-яё0-9]','',answer['answer'].lower()) in ['4','четыре'],'Сервис не подтвердил контрольный ответ. Проверьте ключ, баланс и доступность модели.')
         except Exception as error:
+            (folder/'failure.PRIVATE.log').write_text(traceback.format_exc(),encoding='utf-8')
             try:d.run('sh '+stage+'/rollback.sh',timeout=60)
             except Exception:raise WizardError('Не подтверждён возврат настроек. Приватная копия сохранена: '+str(folder)) from error
-            raise WizardError('Установка '+NAMES[provider]+' не завершена. Прежние помощники и настройки восстановлены; проверьте ключ, модель и доступ к API.') from error
+            raise WizardError('Установка '+NAMES[provider]+' не завершена. Прежние помощники и настройки восстановлены. Подробности: '+str(folder/'failure.PRIVATE.log')) from error
         d.run('test ! -L '+stage+' && rm -rf '+stage+' && sync')
     ensure_voice(app,host,folder)
     save(folder/'result.json',{'installed':True,'provider':provider,'model':model,'api_verified':True,'voice_endpoint_verified':True})

@@ -5,6 +5,36 @@ import api_install as api,provider_accounts as accounts,bridge_build as builds,a
 from core import WizardError,save,sha,Coordinator
 
 class APIConfigurationTests(unittest.TestCase):
+    def test_deepseek_account_balance_failure_is_clear_and_does_not_expose_token(self):
+        credential={'auth_mode':'account','account_token':'private-fixture-token'}
+        with patch('api_install.urllib.request.build_opener') as opener:
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value=b'{"is_available": false}'
+            with self.assertRaisesRegex(WizardError,'HTTP 402') as error:api.check_deepseek_balance(credential)
+            self.assertNotIn(credential['account_token'],str(error.exception))
+            req=opener.return_value.open.call_args.args[0];self.assertEqual(req.full_url,'https://api.deepseek.com/user/balance');self.assertEqual(req.get_method(),'GET');self.assertEqual(req.get_header('X-dsh-auth-token'),credential['account_token']);self.assertIsNone(req.get_header('Authorization'))
+    def test_deepseek_api_key_balance_success_sends_only_its_credential(self):
+        with patch('api_install.urllib.request.build_opener') as opener:
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value=b'{"is_available": true}'
+            self.assertTrue(api.check_deepseek_balance({'auth_mode':'api_key','api_key':'fixture-key-123456'}));req=opener.return_value.open.call_args.args[0];self.assertEqual(req.get_header('Authorization'),'Bearer fixture-key-123456');self.assertIsNone(req.get_header('X-dsh-auth-token'))
+    def test_deepseek_balance_http_status_and_pc_network_fallback(self):
+        for status in [401,402,403,302]:
+            with self.subTest(status=status),patch('api_install.urllib.request.build_opener') as opener:
+                opener.return_value.open.side_effect=urllib.error.HTTPError('https://api.deepseek.com/user/balance',status,'fixture',{},None)
+                if status in [401,402]:
+                    with self.assertRaisesRegex(WizardError,str(status)):api.check_deepseek_balance({'auth_mode':'account','account_token':'private-fixture'})
+                else:self.assertIsNone(api.check_deepseek_balance({'auth_mode':'account','account_token':'private-fixture'}))
+        with patch('api_install.urllib.request.build_opener') as opener:
+            opener.return_value.open.side_effect=urllib.error.URLError('PC offline');self.assertIsNone(api.check_deepseek_balance({'auth_mode':'account','account_token':'private-fixture'}))
+        self.assertIsNone(api.NoRedirect().redirect_request(None,None,302,'',{},'https://other.test'))
+    def test_deepseek_insufficient_balance_stops_before_device_changes(self):
+        with patch('api_install.check_deepseek_balance',side_effect=WizardError('HTTP 402')),patch('applications.ensure_bridge') as bridge,patch('api_install.Device') as device,self.assertRaisesRegex(WizardError,'402'):
+            api.install(Mock(),'192.168.1.20','deepseek','','deepseek-flash',{'auth_mode':'account','account_token':'private-fixture'})
+        bridge.assert_not_called();device.assert_not_called()
+    def test_deepseek_unknown_balance_response_keeps_station_verification(self):
+        for body in [b'not-json',b'{"other":true}',b'[]',b'x'*65537]:
+            with self.subTest(body=body[:10]),patch('api_install.urllib.request.build_opener') as opener:
+                opener.return_value.open.return_value.__enter__.return_value.read.return_value=body;self.assertIsNone(api.check_deepseek_balance({'auth_mode':'account','account_token':'private-fixture'}))
+
     def test_ssh_setup_does_not_reject_new_firmware_before_originals_check(self):
         from rooting import RootManager
         m=RootManager.__new__(RootManager);m.sessions={};m.app=Mock();m.app.settings={'adb':'fixture-adb'};m.app.private=Path('fixture');m.app.coordinator.profiles={}

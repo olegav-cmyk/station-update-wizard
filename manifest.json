@@ -1,5 +1,5 @@
 {
-  "version": "0.9.0",
+  "version": "0.9.1",
   "date": "2026-12-06",
   "platforms": [
     "yandexmini_2",
@@ -7,8 +7,8 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 532,
-  "ui_status_regression_checks": 265,
+  "tests_passed": 538,
+  "ui_status_regression_checks": 272,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -170,7 +170,7 @@
   "smartphone_hotspot_implemented": true,
   "bootstrap_environment_health_checked": true,
   "bootstrap_missing_base_auto_repair": true,
-  "ui_assertions_passed": 265,
+  "ui_assertions_passed": 272,
   "chatgpt_chat_revision": 1,
   "chatgpt_chat_default": "station",
   "chatgpt_chat_live_context_verified": true,
@@ -196,5 +196,13 @@
   "smartphone_hotspot_integrated_hardware_tested": false,
   "phone_tcp_forwarder_snapshot_fixed": true,
   "phone_tcp_http_regression_tests_passed": true,
-  "application_firmware_allowlist": false
+  "application_firmware_allowlist": false,
+  "phone_hotspot_auto_shutdown_disabled": true,
+  "phone_hotspot_presence_monitored": true,
+  "phone_credentials_in_authorization_step": true,
+  "deepseek_balance_preflight": true,
+  "deepseek_account_login_real_service_verified": true,
+  "deepseek_account_models_verified": true,
+  "deepseek_account_response_verified": false,
+  "deepseek_free_web_implemented": false
 }

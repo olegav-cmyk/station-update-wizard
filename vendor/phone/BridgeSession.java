@@ -11,7 +11,7 @@ import org.json.*;
 /** A bounded shell process; no installed app, account data or root privileges. */
 final class BridgeSession {
   final JSONObject cfg;final Path folder;final Object context,cm,tm,tests;final Map<Integer,Socket> sockets=new ConcurrentHashMap<>();
-  volatile boolean alive=true,stop=false,upstream=false;volatile JSONArray clients=new JSONArray();String lockedMac;final JSONObject cleanup=new JSONObject();
+  volatile boolean alive=true,stop=false,upstream=false,apStarted=false;volatile JSONArray clients=new JSONArray();String lockedMac;final JSONObject cleanup=new JSONObject();
   Socket link;DataInputStream input;DataOutputStream output;final Object writes=new Object();Object pfd,network,requestCallback,tetherCallback;String iface;Thread upload,download,heartbeat;
   static Object invoke(Object o,String method,Class<?>[] types,Object...args)throws Exception{return PhoneBridge.call(o,method,types,args);}
   static JSONObject config(String name)throws Exception{
@@ -34,9 +34,12 @@ final class BridgeSession {
     if(tests==null||tm==null||Array.getLength(invoke(tm,"getTetheredIfaces",new Class<?>[0]))!=0)throw new IllegalStateException("Stop existing tethering first");
   }
   void send(JSONObject value)throws Exception{byte[] b=value.toString().getBytes(StandardCharsets.UTF_8);if(b.length>16000)throw new IOException("Oversized control frame");synchronized(writes){output.writeShort(b.length|0x8000);output.write(b);output.flush();}}
-  void status(String name,Object value){try{if(value instanceof Boolean)cleanup.put(name,value);send(new JSONObject().put("type","status").put("name",name).put("value",value));}catch(Exception e){alive=false;}}
+  void status(String name,Object value){try{if(value instanceof Boolean)synchronized(cleanup){cleanup.put(name,value);}send(new JSONObject().put("type","status").put("name",name).put("value",value));}catch(Exception e){alive=false;}}
   static String bootId()throws Exception{return new String(Files.readAllBytes(Paths.get("/proc/sys/kernel/random/boot_id")),StandardCharsets.US_ASCII).trim();}
   void writeHeartbeat()throws Exception{Path temp=folder.resolve("heartbeat.tmp");Files.write(temp,Long.toString(System.nanoTime()).getBytes(StandardCharsets.US_ASCII));Files.move(temp,folder.resolve("heartbeat"),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
+  void monitorHotspot()throws Exception{
+    if(!apStarted)return;boolean present=Array.getLength(invoke(tm,"getTetheredIfaces",new Class<?>[0]))>0;status("hotspot_present",present);if(!present)stop=true;
+  }
   void reportNetwork()throws Exception{
     Object names=invoke(tm,"getTetheredIfaces",new Class<?>[0]);for(int i=0;i<Array.getLength(names);i++){NetworkInterface ni=NetworkInterface.getByName((String)Array.get(names,i));if(ni==null)continue;for(InterfaceAddress a:ni.getInterfaceAddresses())if(a.getAddress() instanceof Inet4Address&&a.getAddress().isSiteLocalAddress())status("network_details",new JSONObject().put("address",a.getAddress().getHostAddress()).put("prefix",a.getNetworkPrefixLength()));}
   }
@@ -82,7 +85,7 @@ final class BridgeSession {
   }
   void execute()throws Exception{
     link=new Socket();link.connect(new InetSocketAddress("127.0.0.1",cfg.getInt("port")),5000);input=new DataInputStream(link.getInputStream());output=new DataOutputStream(link.getOutputStream());output.writeUTF(cfg.getString("token"));output.flush();
-    PhoneBridge.reporter=this::status;writeHeartbeat();heartbeat=new Thread(()->{try{while(alive&&!stop){writeHeartbeat();send(new JSONObject().put("type","heartbeat"));reportPeers();Thread.sleep(2000);}}catch(Exception e){alive=false;}},"usb-lease");heartbeat.setDaemon(true);heartbeat.start();
+    PhoneBridge.reporter=this::status;writeHeartbeat();heartbeat=new Thread(()->{try{while(alive&&!stop){writeHeartbeat();monitorHotspot();send(new JSONObject().put("type","heartbeat"));reportPeers();Thread.sleep(2000);}}catch(Exception e){alive=false;}},"usb-lease");heartbeat.setDaemon(true);heartbeat.start();
     Object oldActive=invoke(cm,"getActiveNetwork",new Class<?>[0]);Files.write(folder.resolve("boot-id"),bootId().getBytes(StandardCharsets.US_ASCII));armWatchdog();
     try{
       Class<?> address=Class.forName("android.net.LinkAddress");Object addresses=Array.newInstance(address,1);Array.set(addresses,0,address.getConstructor(String.class).newInstance("10.254.254.1/30"));Object tun=invoke(tests,"createTunInterface",new Class<?>[]{addresses.getClass()},addresses);iface=(String)invoke(tun,"getInterfaceName",new Class<?>[0]);pfd=invoke(tun,"getFileDescriptor",new Class<?>[0]);Files.write(folder.resolve("interface"),iface.getBytes(StandardCharsets.US_ASCII));
@@ -92,13 +95,13 @@ final class BridgeSession {
       Files.write(folder.resolve("network-handle"),String.valueOf(invoke(network,"getNetworkHandle",new Class<?>[0])).getBytes(StandardCharsets.US_ASCII));
       startTransport();PhoneBridge.testUsbNetwork(network);status("network_probe",true);registerEvents();Files.write(folder.resolve("preference.claim"),new byte[]{1});invoke(tm,"setPreferTestNetworks",new Class<?>[]{boolean.class},true);PhoneBridge.requestReady=this::recordRequest;
       PhoneBridge.ephemeralAp(context,tm,cm,cfg.getString("ssid"),cfg.getString("password"),()->{
-        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(12);while(alive&&!stop&&!upstream&&System.nanoTime()<deadline)Thread.sleep(100);if(!upstream)throw new IOException("Hotspot upstream is not the USB test network");reportNetwork();status("hotspot_ready",true);
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(12);while(alive&&!stop&&!upstream&&System.nanoTime()<deadline)Thread.sleep(100);if(!upstream)throw new IOException("Hotspot upstream is not the USB test network");reportNetwork();apStarted=true;status("hotspot_present",true);status("hotspot_ready",true);
         deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(cfg.getInt("duration"));while(alive&&!stop&&!Files.exists(folder.resolve("stop.request"))&&System.nanoTime()<deadline)Thread.sleep(100);
       });
     }finally{
       try{if(Files.exists(folder.resolve("preference.claim")))invoke(tm,"setPreferTestNetworks",new Class<?>[]{boolean.class},false);status("normal_upstream_preference_restored",true);}catch(Exception e){status("normal_upstream_preference_restored",false);}
       if(tetherCallback!=null)try{invoke(tm,"unregisterTetheringEventCallback",new Class<?>[]{Class.forName("android.net.TetheringManager$TetheringEventCallback")},tetherCallback);}catch(Exception ignored){}
-      stop=true;alive=false;for(Socket socket:sockets.values())try{socket.close();}catch(IOException ignored){}
+      stop=true;alive=false;if(heartbeat!=null&&heartbeat!=Thread.currentThread())heartbeat.join(2500);for(Socket socket:sockets.values())try{socket.close();}catch(IOException ignored){}
       if(link!=null)try{link.shutdownInput();}catch(IOException ignored){}if(upload!=null)upload.join(1200);if(download!=null)download.join(1200);
       if(requestCallback!=null)try{invoke(cm,"unregisterNetworkCallback",new Class<?>[]{Class.forName("android.net.ConnectivityManager$NetworkCallback")},requestCallback);}catch(Exception ignored){}
       if(network!=null)try{invoke(tests,"teardownTestNetwork",new Class<?>[]{Class.forName("android.net.Network")},network);}catch(Exception ignored){}

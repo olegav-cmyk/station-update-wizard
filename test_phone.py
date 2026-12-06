@@ -66,6 +66,11 @@ class ManagerTests(unittest.TestCase):
     def manager(self,root):
         app=SimpleNamespace(private=Path(root),event=Mock(),settings={},coordinator=SimpleNamespace(profiles={}),rooting=SimpleNamespace(sessions={}),initial_setup=SimpleNamespace(plans={}))
         return PhoneManager(app)
+    def test_missing_hotspot_cannot_be_reported_ready_or_admitted(self):
+        with tempfile.TemporaryDirectory() as td:
+            m=self.manager(td);m.sessions['host']={'phase':'running','directory':td,'hotspot_ready':True,'hotspot_present':False,'network_probe':True};relay=Mock();relay.poll.return_value=None;phone=Mock();phone.poll.return_value=None;m.runtime['host']={'relay':relay,'phone':phone}
+            save(Path(td)/'gate.PRIVATE.json',{'admitted':True,'upstream':True,'at':time.time()})
+            self.assertFalse(m.admitted('host'));result=m.public()['sessions']['host'];self.assertFalse(result['ready']);self.assertIn('больше не готовы',result['message'])
     def test_cleanup_report_must_confirm_all_resources_before_delete(self):
         with tempfile.TemporaryDirectory() as td:
             m=self.manager(td);m.sessions['host']={'directory':td,'remote':'/data/local/tmp/station-wizard-phone-'+'a'*32,'serial':'USB1','phone_started':True}
