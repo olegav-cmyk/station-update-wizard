@@ -26,5 +26,8 @@
   "bridge_build": {
     "go_path": "",
     "module_cache": ""
+  },
+  "phone_hotspot": {
+    "ssid": "Alice-Test"
   }
 }

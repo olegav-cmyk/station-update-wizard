@@ -25,12 +25,20 @@ def ingress(sock,token,gate_path):
     value=json.loads(read_exact(sock,size));require(isinstance(value,dict) and isinstance(value.get('token'),str) and isinstance(value.get('epoch'),str) and 0<len(value['epoch'])<=200 and hmac.compare_digest(value['token'],token) and peer_gate(gate_path,value['epoch']),'USB-клиент не подтверждён.')
     sock.settimeout(None)
 
+def write_status(path,state,optional=False):
+    try:save(path,state);return True
+    except PermissionError as error:
+        if not optional:raise
+        print('phone_status_write_deferred='+type(error).__name__,flush=True);return False
+
 def run(path):
     path=Path(path);s=json.loads(path.read_text(encoding='utf-8'));require(s.get('transport')=='phone-usb','Не телефонный Root-сеанс.');validate_host(s['station_ip'])
-    root=path.parent;kit=Path(s['kit']);cfg=json.loads((root/'phone-root.PRIVATE.json').read_text(encoding='utf-8'));gate=cfg['gate_path'];token=cfg['token'];lock=threading.RLock();active=0
+    root=path.parent;kit=Path(s['kit']);cfg=json.loads((root/'phone-root.PRIVATE.json').read_text(encoding='utf-8'));gate=cfg['gate_path'];token=cfg['token'];lock=threading.RLock();active=0;status_initialized=False
     state={'pid':os.getpid(),'helper_revision':HELPER_REVISION,'transport':'phone-usb','listening':False,'streaming':False,'factory':'','message':'Запуск Root через USB.'}
     def publish(**data):
-        with lock:state.update(data,heartbeat=time.time());save(root/'observed.json',state)
+        nonlocal status_initialized
+        with lock:
+            state.update(data,heartbeat=time.time());status_initialized=write_status(root/'observed.json',state,optional=status_initialized) or status_initialized
     publish()
     helper=root/'lite-kit-oauth.py';require(sha(helper)==CATALOG['oauth_sha256'],'Изменился закреплённый OAuth-посредник.')
     spec=importlib.util.spec_from_file_location('phone_pinned_oauth',helper);oauth=importlib.util.module_from_spec(spec);spec.loader.exec_module(oauth)
@@ -73,7 +81,8 @@ def run(path):
                 if self.tls:
                     conn.settimeout(10);conn=context.wrap_socket(conn,server_side=True);conn.settimeout(None)
                 return conn,(s['station_ip'],addr[1])
-            except Exception:conn.close();raise OSError('Unauthorized phone ingress') from None
+            except Exception as error:
+                publish(last_ingress_error=type(error).__name__,last_ingress_reason=str(getattr(error,'reason',''))[:100]);conn.close();raise OSError('Unauthorized phone ingress') from None
     servers=[]
     try:
         for tls in [False,True]:

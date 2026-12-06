@@ -177,5 +177,6 @@
   "windows_ics.py",
   "xiaomi_router.py",
   "zte_legacy.py",
-  "zte_router.py"
+  "zte_router.py",
+  "test_atomic_state.py"
 ]

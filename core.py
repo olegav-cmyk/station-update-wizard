@@ -42,7 +42,17 @@ def sha(path):
     with Path(path).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 def save(path,data):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
-    temp=path.with_suffix(path.suffix+'.tmp');temp.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n',encoding='utf-8');os.replace(temp,path)
+    temp=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
+    try:
+        temp.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+        for attempt in range(10):
+            try:os.replace(temp,path);return
+            except PermissionError:
+                if attempt==9:raise
+                time.sleep(.015*(attempt+1))
+    finally:
+        try:temp.unlink(missing_ok=True)
+        except OSError:pass
 def version(value):
     require(isinstance(value,str) and re.fullmatch(r'0\.\d+\.\d+\.\d+\.\d+\.\d{8}\.\d+',value),'Неизвестный формат полной версии прошивки.')
     return tuple(map(int,value.split('.')))

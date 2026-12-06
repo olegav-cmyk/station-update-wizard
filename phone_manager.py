@@ -45,8 +45,13 @@ class PhoneManager:
         r=self.command('devices','-l');require(r.returncode==0,'Не удалось получить список USB-телефонов.');self.devices=usb_devices(r.stdout.decode(errors='replace'));return self.devices
     def gate(self,host):
         s=self.sessions.get(host,{})
-        try:return json.loads((Path(s['directory'])/'gate.PRIVATE.json').read_text(encoding='utf-8'))
-        except (KeyError,OSError,ValueError):return {}
+        for attempt in range(4):
+            try:return json.loads((Path(s['directory'])/'gate.PRIVATE.json').read_text(encoding='utf-8'))
+            except PermissionError:
+                if attempt<3:time.sleep(.01*(attempt+1));continue
+            except (KeyError,OSError,ValueError):pass
+            return {}
+        return {}
     def live(self,host):
         r=self.runtime.get(host,{});s=self.sessions.get(host,{})
         return bool(s.get('phase')=='running' and r.get('relay') and r['relay'].poll() is None and r.get('phone') and r['phone'].poll() is None)
@@ -55,7 +60,7 @@ class PhoneManager:
     def public(self):
         out={}
         for host,s in list(self.sessions.items()):
-            item={k:s[k] for k in ['phase','message','serial','model','ssid','password','duration','network_probe','hotspot_ready','hotspot_present','adb_available','cleanup_verified','ap_cidr','home_host'] if k in s};g=self.gate(host);item.update(ready=self.live(host) and s.get('network_probe') is True and s.get('hotspot_ready') is True and s.get('hotspot_present') is not False and g.get('upstream') is True and 0<=time.time()-g.get('at',0)<12,peer_verified=self.admitted(host),peer_ip=g.get('ip',''),peer_mac=g.get('mac',''),proof_url='http://test.test/')
+            item={k:s[k] for k in ['phase','message','serial','model','ssid','password','duration','network_probe','hotspot_ready','hotspot_present','adb_available','cleanup_verified','ap_cidr','home_host','peer_count','peer_reason'] if k in s};g=self.gate(host);item.update(ready=self.live(host) and s.get('network_probe') is True and s.get('hotspot_ready') is True and s.get('hotspot_present') is not False and g.get('upstream') is True and 0<=time.time()-g.get('at',0)<12,peer_verified=self.admitted(host),peer_ip=g.get('ip',''),peer_mac=g.get('mac',''),proof_url='http://test.test/')
             if s.get('phase')=='running' and not item['ready']:item['message']='Временная сеть или USB-маршрут телефона больше не готовы. Нажмите «Остановить USB-сеть», затем подготовьте подключение заново.'
             item['remaining_seconds']=max(0,int(s.get('duration',0)-(time.time()-s.get('started',s.get('created',0))))) if s.get('phase') in ACTIVE else 0
             out[host]=item
@@ -78,6 +83,13 @@ class PhoneManager:
         require(p.get('experimental_consent') is True and MODELS[adapter]['route'] in ['dns','dns-usb','ca'],'USB-подготовка не поддерживает внешний USB/Android-маршрут этой модели.')
         folder=self.app.private/'root'/uuid.uuid4().hex;folder.mkdir(parents=True);archive=folder/'lite-kit.zip';download_asset(CATALOG['lite_kit_url'],archive,5*1024*1024,'загрузка Root-kit');extract_checked(archive,folder/'kit');helper=folder/'lite-kit-oauth.py';download_asset(CATALOG['oauth_url'],helper,128*1024,'загрузка OAuth-посредника');require(sha(helper)==CATALOG['oauth_sha256'],'Изменился закреплённый посредник.')
         s={'session_id':folder.name,'host':host,'station_ip':host,'device_id':identity,'platform':adapter,'mode':'adb-only','version':'adb-only','lan_ip':'10.254.254.2','directory':str(folder),'kit':str(folder/'kit'),'phase':'prepared','approved_factory':''};self.app.rooting.sessions[host]=s;return s
+    def hotspot_credentials(self):
+        from configuration import unprotect
+        config=self.app.configuration;settings=config.data.get('phone_hotspot',{});ssid=settings.get('ssid') or 'Alice-Test';protected=settings.get('password_protected')
+        if protected:return ssid,unprotect(protected)
+        previous=sorted(self.sessions.values(),key=lambda s:s.get('updated',s.get('created',0)),reverse=True)
+        password=next((s['password'] for s in previous if s.get('ssid')==ssid and isinstance(s.get('password'),str) and 8<=len(s['password'])<=63),None) or f'{secrets.randbelow(100000000):08d}'
+        config.merge({'phone_hotspot':{'ssid':ssid,'password':password}});config.write();return ssid,password
     def prepare(self,host,serial):
         require(os.name=='nt','USB-точка доступа этого комплекта предназначена для Windows.')
         require(host in self.app.coordinator.profiles,'Сначала сохраните настройки станции.');require(not any(s.get('phase') in ACTIVE for s in self.sessions.values()),'Сначала остановите или восстановите прежний USB-сеанс.')
@@ -86,7 +98,8 @@ class PhoneManager:
         r=self.command('shell','id','-u',serial=serial);require(r.returncode==0 and r.stdout.strip()==b'2000','Нужен обычный ADB shell телефона, UID 2000.')
         assets_verified();folder=self.root/uuid.uuid4().hex;folder.mkdir();remote='/data/local/tmp/station-wizard-phone-'+folder.name
         _,_,_,identity=self.app.initial_setup.target(host);self.app.coordinator.profiles[host]['device_id']=identity;self.app.coordinator.persist_profiles()
-        self.update(host,phase='preparing',created=time.time(),directory=str(folder),remote=remote,serial=serial,model=phone['model'],ssid='Alice-Test',password=f'{secrets.randbelow(100000000):08d}',duration=3600,cleanup_verified=False,phone_started=False,adb_available=False,network_probe=False,hotspot_ready=False,hotspot_present=None,hotspot_stopped=False,hotspot_original_configuration_restored=False,normal_upstream_preference_restored=False,message='Подготавливаем образ и USB-компоненты. Запись прошивки ещё не разрешена.')
+        ssid,password=self.hotspot_credentials()
+        self.update(host,phase='preparing',created=time.time(),directory=str(folder),remote=remote,serial=serial,model=phone['model'],ssid=ssid,password=password,duration=3600,cleanup_verified=False,phone_started=False,adb_available=False,network_probe=False,hotspot_ready=False,hotspot_present=None,hotspot_stopped=False,hotspot_original_configuration_restored=False,normal_upstream_preference_restored=False,message='Подготавливаем образ и USB-компоненты. Запись прошивки ещё не разрешена.')
         self.app.initial_setup.set(host,phase='preparing',network_method='phone-usb',message='Подготовка через USB-телефон; роутер не изменяется.')
         try:
             s=self._assets(host);s.update(transport='phone-usb',phase='prepared',approved_factory='',lan_ip='10.254.254.2',manual_dns=False);save(Path(s['directory'])/'session.json',s)
@@ -115,6 +128,7 @@ class PhoneManager:
                     net=ipaddress.IPv4Interface(str(v['address'])+'/'+str(v['prefix']));require(net.ip.is_private,'Неверная сеть телефона.');self.update(host,ap_cidr=str(net.network))
                 except (KeyError,ValueError,WizardError):pass
         elif value.get('type')=='peer':
+            self.update(host,peer_count=value.get('count'),peer_reason=value.get('reason',''))
             message='Выбранная колонка подключена к телефону.' if value.get('admitted') else 'Ожидаем единственную выбранную колонку в сети телефона; другие клиенты блокируют доступ.'
             if self.sessions[host].get('message')!=message:self.update(host,message=message)
     def start(self,host):

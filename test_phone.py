@@ -66,6 +66,19 @@ class ManagerTests(unittest.TestCase):
     def manager(self,root):
         app=SimpleNamespace(private=Path(root),event=Mock(),settings={},coordinator=SimpleNamespace(profiles={}),rooting=SimpleNamespace(sessions={}),initial_setup=SimpleNamespace(plans={}))
         return PhoneManager(app)
+    def test_hotspot_password_is_migrated_once_and_survives_restart(self):
+        from configuration import Configuration
+        with tempfile.TemporaryDirectory() as td,patch.object(Configuration,'autofill'):
+            m=self.manager(td);m.app.configuration=Configuration(td);m.sessions={'old':{'ssid':'Alice-Test','password':'87654321','updated':10},'new':{'ssid':'Alice-Test','password':'12345678','updated':20}}
+            with patch('phone_manager.secrets.randbelow') as random:
+                self.assertEqual(m.hotspot_credentials(),('Alice-Test','12345678'));self.assertEqual(m.hotspot_credentials(),('Alice-Test','12345678'));random.assert_not_called()
+            m.app.configuration=Configuration(td);m.sessions={};self.assertEqual(m.hotspot_credentials(),('Alice-Test','12345678'));self.assertNotIn('12345678',m.app.configuration.path.read_text());self.assertNotIn('password_protected',json.dumps(m.app.configuration.public()))
+    def test_hotspot_generates_password_only_on_first_use(self):
+        from configuration import Configuration
+        with tempfile.TemporaryDirectory() as td,patch.object(Configuration,'autofill'):
+            m=self.manager(td);m.app.configuration=Configuration(td)
+            with patch('phone_manager.secrets.randbelow',return_value=12345678) as random:
+                self.assertEqual(m.hotspot_credentials()[1],'12345678');self.assertEqual(m.hotspot_credentials()[1],'12345678');random.assert_called_once()
     def test_missing_hotspot_cannot_be_reported_ready_or_admitted(self):
         with tempfile.TemporaryDirectory() as td:
             m=self.manager(td);m.sessions['host']={'phase':'running','directory':td,'hotspot_ready':True,'hotspot_present':False,'network_probe':True};relay=Mock();relay.poll.return_value=None;phone=Mock();phone.poll.return_value=None;m.runtime['host']={'relay':relay,'phone':phone}

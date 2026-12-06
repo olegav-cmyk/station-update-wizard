@@ -1,5 +1,5 @@
 {
-  "version": "0.9.1",
+  "version": "0.9.2",
   "date": "2026-12-06",
   "platforms": [
     "yandexmini_2",
@@ -7,8 +7,8 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 538,
-  "ui_status_regression_checks": 272,
+  "tests_passed": 547,
+  "ui_status_regression_checks": 274,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -170,7 +170,7 @@
   "smartphone_hotspot_implemented": true,
   "bootstrap_environment_health_checked": true,
   "bootstrap_missing_base_auto_repair": true,
-  "ui_assertions_passed": 272,
+  "ui_assertions_passed": 274,
   "chatgpt_chat_revision": 1,
   "chatgpt_chat_default": "station",
   "chatgpt_chat_live_context_verified": true,
@@ -190,10 +190,10 @@
   },
   "smartphone_hotspot_experimental": true,
   "smartphone_hotspot_transport_hardware_verified": true,
-  "smartphone_hotspot_root_flash_hardware_verified": false,
+  "smartphone_hotspot_root_flash_hardware_verified": true,
   "root_setup_sections_collapsible": true,
   "root_setup_sections_auto_collapsed": true,
-  "smartphone_hotspot_integrated_hardware_tested": false,
+  "smartphone_hotspot_integrated_hardware_tested": true,
   "phone_tcp_forwarder_snapshot_fixed": true,
   "phone_tcp_http_regression_tests_passed": true,
   "application_firmware_allowlist": false,
@@ -204,5 +204,20 @@
   "deepseek_account_login_real_service_verified": true,
   "deepseek_account_models_verified": true,
   "deepseek_account_response_verified": false,
-  "deepseek_free_web_implemented": false
+  "deepseek_free_web_implemented": false,
+  "phone_hotspot_persistent_password": true,
+  "phone_root_status_lock_tolerant": true,
+  "phone_root_restart_button": true,
+  "bridge_additional_provider_without_primary_revision": 1,
+  "smartphone_hotspot_hardware_verified": {
+    "phone": "Vivo X200 Pro",
+    "android": "17",
+    "station_model": "YNDX-00021",
+    "factory": "factory-3",
+    "root_version": "0.369.1.46.4778262943.20261013.299",
+    "ota_version": "0.378.1.13.4902354484.20261130.308",
+    "ota_disabled_after_reboot": true,
+    "phone_component_revision_tested": "3",
+    "phone_component_revision_shipped": "4"
+  }
 }

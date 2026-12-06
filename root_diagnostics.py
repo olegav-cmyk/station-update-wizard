@@ -62,6 +62,7 @@ def failure_details(error,context=None):
     address=f' ({protocol} {port})' if protocol in ['TCP','UDP'] and isinstance(port,int) else ''
     hint='Причина записана в startup.PRIVATE.log.'
     if code in [10048,98]:hint='Адрес или порт уже занят. Проверьте другой экземпляр мастера и слушающие сетевые службы.'
+    elif isinstance(error,PermissionError) and not port:hint='Windows не разрешила обновить файл состояния. Файл может быть временно открыт другой программой; проверьте приватный журнал и доступ к каталогу.'
     elif code in [10013,13] or winerror==5:hint='Windows отказала в доступе; возможны запрет или резервирование порта. Проверьте права запуска и использование порта другими службами.'
     elif code in [10049,99]:hint='Указанный адрес недоступен на этом ПК. Проверьте LAN-адрес и активный сетевой адаптер.'
     marker=f'{kind} {code}' if code is not None else type(error).__name__

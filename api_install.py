@@ -41,7 +41,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def check_deepseek_balance(credential):
     # A read-only check, with no model request and no credential in a URL/log.
     # Unknown/blocked PC networking is not evidence of a failure on the station.
-    headers={'User-Agent':'StationUpdateWizard/0.9.1'}
+    headers={'User-Agent':'StationUpdateWizard/0.9.2'}
     if credential['auth_mode']=='account':headers['x-dsh-auth-token']=credential['account_token']
     else:headers['Authorization']='Bearer '+credential['api_key']
     req=urllib.request.Request('https://api.deepseek.com/user/balance',headers=headers)

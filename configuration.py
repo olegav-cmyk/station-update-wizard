@@ -25,7 +25,7 @@ def unprotect(value):
 class Configuration:
     def __init__(self,private,path=None):
         self.root=Path(private);self.path=Path(path) if path else self.root/'config.json'
-        self.data={'schema':1,'adb':shutil.which('adb') or str(self.root/'tools/platform-tools/adb.exe'),'default_ssh':{'port':2222,'username':'root','key':'','known_hosts':''},'router':{'address':'','port':22,'lan_interface':'lan','login':'root','password_protected':'','known_hosts':'','key':''},'chatgpt':{'model':'gpt-6-luna','reasoning':'high'},'profiles':{}}
+        self.data={'schema':1,'adb':shutil.which('adb') or str(self.root/'tools/platform-tools/adb.exe'),'default_ssh':{'port':2222,'username':'root','key':'','known_hosts':''},'router':{'address':'','port':22,'lan_interface':'lan','login':'root','password_protected':'','known_hosts':'','key':''},'chatgpt':{'model':'gpt-6-luna','reasoning':'high'},'profiles':{},'phone_hotspot':{'ssid':'Alice-Test','password_protected':''}}
         if self.path.exists():self.merge(json.loads(self.path.read_text(encoding='utf-8-sig')))
         else:
             for filename in ['settings.json','profiles.json']:
@@ -38,7 +38,7 @@ class Configuration:
         self.data.clear();self.data.update(draft.data)
     def _merge(self,data):
         require(isinstance(data,dict),'Конфигурация должна быть JSON-объектом.')
-        for key in ['adb','default_ssh','router','chatgpt','profiles','bridge_build']:
+        for key in ['adb','default_ssh','router','chatgpt','profiles','bridge_build','phone_hotspot']:
             if key not in data:continue
             if key=='adb':self.data[key]=str(data[key]);continue
             require(isinstance(data[key],dict),'Неверная секция конфигурации: '+key)
@@ -47,6 +47,12 @@ class Configuration:
                 if 'password' in incoming:incoming['password_protected']=protect(str(incoming.pop('password')))
                 if 'web_password' in incoming:incoming['web_password_protected']=protect(str(incoming.pop('web_password')))
                 require(incoming.get('type','openwrt') in ['openwrt','xiaomi-stock','zte-stock'],'Неизвестный тип роутера.')
+            if key=='phone_hotspot':
+                incoming.pop('password_saved',None)
+                require(set(incoming)<=set(['ssid','password','password_protected']),'Неверные настройки сети телефона.')
+                if 'ssid' in incoming:require(isinstance(incoming['ssid'],str) and 1<=len(incoming['ssid'].encode())<=32 and not any(ord(c)<32 for c in incoming['ssid']),'Неверное имя сети телефона.')
+                if 'password' in incoming:
+                    password=incoming.pop('password');require(isinstance(password,str) and 8<=len(password)<=63 and password.isascii() and all(32<=ord(c)<=126 for c in password),'Для сети телефона нужен пароль WPA2 длиной 8–63 символа.');incoming['password_protected']=protect(password)
             if key=='profiles':
                 for host,p in incoming.items():
                     validate_host(host);require(isinstance(p,dict),'Неверный профиль.');incoming[host]={k:v for k,v in p.items() if k in ['name','host','port','username','key','known_hosts','alias','device_id','model_id','wifi_mac','experimental_adapter','experimental_consent']};incoming[host]['host']=host
@@ -64,9 +70,9 @@ class Configuration:
             who=subprocess.check_output(['whoami'],text=True).strip();r=subprocess.run(['icacls',str(self.path),'/inheritance:r','/grant:r',who+':F'],capture_output=True);require(r.returncode==0,'Не удалось защитить файл конфигурации Windows ACL.')
         else:self.path.chmod(0o600)
     def public(self):
-        result=copy.deepcopy(self.data);r=result['router'];r['password_saved']=bool(r.pop('password_protected',''));r['web_password_saved']=bool(r.pop('web_password_protected',''));return result
+        result=copy.deepcopy(self.data);r=result['router'];r['password_saved']=bool(r.pop('password_protected',''));r['web_password_saved']=bool(r.pop('web_password_protected',''));p=result.get('phone_hotspot',{});p['password_saved']=bool(p.pop('password_protected',''));return result
     def export(self):
-        result=self.public();result['router'].pop('password_saved',None);result['router'].pop('web_password_saved',None);return result
+        result=self.public();result['router'].pop('password_saved',None);result['router'].pop('web_password_saved',None);result.get('phone_hotspot',{}).pop('password_saved',None);return result
     def autofill(self):
         defaults=self.data['default_ssh'];ssh=Path.home()/'.ssh'
         for key,path in [('key',ssh/'id_ed25519'),('known_hosts',ssh/'known_hosts')]:

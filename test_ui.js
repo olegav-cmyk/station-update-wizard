@@ -223,4 +223,6 @@ run("renderPhoneCredentials({phase:'running',ready:true,ssid:'Alice-Test',passwo
 run("renderPhoneCredentials({phase:'stopped',ssid:'Alice-Test',password:'12345678'})");assert.equal(document.getElementById('phone-connection').hidden,true);
 run("installTarget={application:'deepseek'};$('api-auth-mode').value='account';apiAuthFields()");assert.match(document.getElementById('api-account-note').textContent,/баланс/);
 run("installTarget={application:'gemini'};apiAuthFields()");assert.doesNotMatch(document.getElementById('api-account-note').textContent,/DeepSeek/);
+run("selectedHost='192.168.1.20';state={busy:false,phone:{devices:[],sessions:{[selectedHost]:{phase:'running',ready:true,ssid:'Alice-Test',password:'12345678'}}},root_sessions:{[selectedHost]:{transport:'phone-usb',listening:false,streaming:false}}};renderPhone({root:false})");assert.match(document.getElementById('phone-session-actions').text,/Перезапустить сервер подготовки/);
+run("state.root_sessions[selectedHost].streaming=true;renderPhone({root:false})");assert.doesNotMatch(document.getElementById('phone-session-actions').text,/Перезапустить сервер подготовки/);
 console.log(uiChecks+' UI assertions passed')})().catch(error=>{console.error(error);process.exitCode=1});

@@ -4,6 +4,17 @@ from unittest.mock import Mock,patch
 import core,configuration,inventory,applications,rooting,root_server
 
 class ConfigurationTests(unittest.TestCase):
+    def test_phone_hotspot_secret_is_protected_and_excluded_from_export(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=self.config(td);c.merge({'phone_hotspot':{'ssid':'Alice-Test','password':'fixture-password'}});c.write()
+            self.assertNotIn('fixture-password',c.path.read_text());self.assertNotIn('password_protected',json.dumps(c.public()));self.assertTrue(c.public()['phone_hotspot']['password_saved']);self.assertNotIn('password_saved',c.export()['phone_hotspot']);self.assertEqual(configuration.unprotect(c.data['phone_hotspot']['password_protected']),'fixture-password')
+    def test_invalid_phone_hotspot_import_is_atomic(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=self.config(td);before=copy.deepcopy(c.data)
+            for incoming in [{'password':'short'},{'ssid':''},{'unexpected':'no'}]:
+                with self.assertRaises(core.WizardError):c.merge({'phone_hotspot':incoming})
+                self.assertEqual(c.data,before)
+
     def config(self,folder):
         with patch.object(configuration.Configuration,'autofill'):return configuration.Configuration(folder)
     def test_legacy_migration_and_export_without_password(self):
