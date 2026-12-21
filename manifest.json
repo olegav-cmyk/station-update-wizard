@@ -1,20 +1,22 @@
 {
-  "version": "0.9.3",
-  "date": "2026-12-06",
+  "version": "0.9.4",
+  "date": "2026-12-21",
   "platforms": [
     "yandexmini_2",
     "yandexmidi"
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 555,
-  "ui_status_regression_checks": 274,
+  "tests_passed": 572,
+  "ui_status_regression_checks": 321,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
     "amnezia",
     "chatgpt",
-    "expert"
+    "expert",
+    "deepseek",
+    "gemini"
   ],
   "application_removal_hardware_tested": false,
   "full_real_firmware_install_tested": false,
@@ -170,7 +172,7 @@
   "smartphone_hotspot_implemented": true,
   "bootstrap_environment_health_checked": true,
   "bootstrap_missing_base_auto_repair": true,
-  "ui_assertions_passed": 274,
+  "ui_assertions_passed": 321,
   "chatgpt_chat_revision": 1,
   "chatgpt_chat_default": "station",
   "chatgpt_chat_live_context_verified": true,

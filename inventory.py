@@ -21,7 +21,7 @@ def credentials_summary(config,chat_auth,expert_auth,expert_status,api_providers
             {'id':'expert','name':'Алиса-Эксперт','installed':expert,'authorized':expert_status.get('state')=='signed_in' or any(c.get('Name')=='Session_id' for c in expert_auth.get('cookies',[]))}]
     for provider,name in [('deepseek','DeepSeek'),('gemini','Google Gemini')]:
         cfg=api_providers.get(provider,{}) if isinstance(api_providers,dict) else {};cfg=cfg if isinstance(cfg,dict) else {}
-        result.append({'id':provider,'name':name,'installed':bool(cfg) or any(r.get('name')=='ask_'+provider for r in rules),'authorized':bool(cfg.get('api_key') or cfg.get('refresh_token') or cfg.get('account_token')),'model':cfg.get('model',''),'auth_mode':cfg.get('auth_mode','api_key')})
+        result.append({'id':provider,'name':name,'installed':bool(cfg) or any(r.get('name')=='ask_'+provider for r in rules),'authorized':bool(cfg.get('api_key') or cfg.get('refresh_token') or cfg.get('account_token')),'model':cfg.get('model',''),'auth_mode':cfg.get('auth_mode','api_key'),'base_url':cfg.get('base_url',''),'reasoning_effort':cfg.get('reasoning_effort',''),'web_search':bool(cfg.get('web_search'))})
     return result
 
 def read_json(d,path):
@@ -145,9 +145,22 @@ def probe(host,hint,profile,adb,private,jobs=None):
     info['diagnostic_notes']=errors;return info
 
 def refresh(app,hosts):
-    c=app.coordinator;hints={h:{**app.discovered.get(h,{}),**c.devices.get(h,{})} for h in hosts};results=[]
+    c=app.coordinator;hosts=list(dict.fromkeys(hosts));hints={h:{**app.discovered.get(h,{}),**c.devices.get(h,{})} for h in hosts}
+    with c.lock:
+        for h in hosts:
+            if h in app.discovered:c.adopt_profile(h,hints[h].get('device_id',''),hints[h].get('wifi_mac',''))
+        hosts=[h for h in hosts if h in c.profiles or h in app.discovered]
+        hints={h:hints[h] for h in hosts}
+    results=[]
+    def run(host):
+        info=probe(host,hints[host],c.profiles.get(host) or app.configuration.suggest(host,hints[host].get('name','')),app.settings.get('adb'),app.private,list(c.jobs.values()))
+        if not info.get('ssh_connected') and info.get('device_id'):
+            with c.lock:migrated=c.adopt_profile(host,info['device_id'],info.get('wifi_mac',''))
+            if migrated and c.profiles.get(host):
+                info=probe(host,hints[host],c.profiles[host],app.settings.get('adb'),app.private,list(c.jobs.values()))
+        return info
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        futures={pool.submit(probe,h,hints[h],c.profiles.get(h) or app.configuration.suggest(h,hints[h].get('name','')),app.settings.get('adb'),app.private,list(c.jobs.values())):h for h in hosts}
+        futures={pool.submit(run,h):h for h in hosts}
         for future in concurrent.futures.as_completed(futures):
             info=future.result();host=info['host'];results.append(info)
             with app.mutex:

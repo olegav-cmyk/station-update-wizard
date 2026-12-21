@@ -187,7 +187,7 @@ class RecoveryTests(unittest.TestCase):
             c,j,f,native,adb,device=self.scenario(t);j['bridge_parking']={'state':'parked'}
             def returned(*args,**kw):
                 self.assertEqual(kw,{'adb':True,'start':False});self.assertTrue(any(x.args[0].startswith('sh ') for x in adb.shell.call_args_list));self.assertFalse(any('sync; reboot' in x.args[0] for x in adb.shell.call_args_list));j['bridge_parking']['state']='returned'
-            with patch.object(core,'Device',device),patch.object(core.time,'sleep'),patch.object(c,'verify_services',return_value=[]),patch('bridge_parking.restore',side_effect=returned) as restore:c.recover(j,adb)
+            with patch.object(core,'Device',device),patch.object(core.time,'sleep'),patch.object(c,'verify_providers',return_value=([{'provider':'fixture','answer':'ok'}],[])),patch('bridge_parking.restore',side_effect=returned) as restore:c.recover(j,adb)
             self.assertEqual(j['phase'],'complete');self.assertEqual(j['bridge_parking']['state'],'restored');self.assertEqual(restore.call_count,1)
     def test_parked_binary_transfer_failure_prevents_reboot(self):
         with tempfile.TemporaryDirectory() as t:
@@ -195,13 +195,19 @@ class RecoveryTests(unittest.TestCase):
             with patch('bridge_parking.restore',side_effect=core.WizardError('copy-failed')):
                 with self.assertRaisesRegex(core.WizardError,'copy-failed'):c.recover(j,adb)
             self.assertFalse(any('sync; reboot' in x.args[0] for x in adb.shell.call_args_list))
-    def test_provider_failure_does_not_mark_parking_restored(self):
+    def test_provider_failure_is_a_warning_after_successful_recovery(self):
         with tempfile.TemporaryDirectory() as t:
             c,j,f,native,adb,device=self.scenario(t);j['bridge_parking']={'state':'parked'}
             def returned(*a,**kw):j['bridge_parking']['state']='returned'
-            with patch.object(core,'Device',device),patch.object(core.time,'sleep'),patch.object(c,'verify_services',side_effect=core.WizardError('provider')),patch('bridge_parking.restore',side_effect=returned):
-                with self.assertRaises(core.WizardError):c.recover(j,adb)
-            self.assertEqual(j['phase'],'verify_failed');self.assertEqual(j['bridge_parking']['state'],'returned')
+            with patch.object(core,'Device',device),patch.object(core.time,'sleep'),patch.object(c,'verify_providers',return_value=([],[{'provider':'chatgpt','error':'provider'}])),patch('bridge_parking.restore',side_effect=returned):
+                c.recover(j,adb)
+            self.assertEqual(j['phase'],'complete');self.assertEqual(j['checks_failed'][0]['provider'],'chatgpt');self.assertEqual(j['bridge_parking']['state'],'restored');self.assertIn('chatgpt',j['message'])
+    def test_resumed_verify_failed_job_finishes_without_reboot(self):
+        with tempfile.TemporaryDirectory() as t:
+            c,j,f,native,adb,device=self.scenario(t);j.update(phase='verify_failed',recovery_stage='/data/opt/x',verify_providers=['chatgpt'],bridge_present=True,method='native-ota');c.jobs[j['id']]=j;(f/'launch.disabled.json').write_bytes(b'{"nodes":[]}')
+            with patch.object(core,'Device',device),patch.object(core.time,'sleep'),patch.object(c,'verify_providers',return_value=([],[{'provider':'chatgpt','error':'no subscription'}])):
+                c.resume(j['id'])
+            self.assertEqual(j['phase'],'complete');self.assertFalse(any('sync; reboot' in x.args[0] for x in adb.shell.call_args_list))
     def scenario(self,root,marker=True):
         c=core.Coordinator(root);job={'id':'offline-test','host':'192.168.1.20','device_id':'FIXTURE','platform':'yandexmini_2','before':'0.376.1.28.4868566943.20261118.306','target':'0.377.1.17.4889504775.20261125.307','bridge_sha256':'abc','created':0}
         folder=c.jobdir(job);folder.mkdir(parents=True);c.profiles[job['host']]={}
@@ -226,7 +232,7 @@ class RecoveryTests(unittest.TestCase):
     def test_recover_preserves_fresh_configuration_and_originals(self):
         with tempfile.TemporaryDirectory() as t:
             c,j,f,native,adb,device=self.scenario(t)
-            with patch.object(core,'Device',device),patch.object(core.time,'sleep'),patch.object(c,'verify_services',return_value=[{'provider':'fixture','answer':'ok'}]):c.recover(j,adb)
+            with patch.object(core,'Device',device),patch.object(core.time,'sleep'),patch.object(c,'verify_providers',return_value=([{'provider':'fixture','answer':'ok'}],[])):c.recover(j,adb)
             self.assertEqual(j['phase'],'complete');fresh=json.loads((f/'quasar.bridge.cfg').read_bytes());self.assertEqual(fresh['common']['newSetting'],42);self.assertEqual(fresh['aliced']['keepNew'],'yes');self.assertEqual((f/'native-new/ota_script.pub').read_bytes(),native['ota_script.pub'])
             self.assertNotIn(b'--updatesd',(f/'launch.disabled.json').read_bytes());self.assertIn(b'--platformd',(f/'launch.disabled.json').read_bytes())
             reboot_calls=[x for x in adb.shell.call_args_list if 'sync; reboot' in x.args[0]];self.assertEqual(len(reboot_calls),1)

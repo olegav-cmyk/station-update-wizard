@@ -1,6 +1,6 @@
 """Research catalog; entries do not authorize firmware writes."""
 SOURCE='https://github.com/Marker284/yandex-station-extended'
-REVISION='9212b669a56feb98a0f73022b151fe442db46089'
+REVISION='4ada1524e4d730b30e05b3c63179e17f914a6e26'
 MODELS=[
     {'name':'Станция Мини 2','ids':['YNDX-00020','YNDX-00021'],'status':'implemented','note':'Модельные адаптеры Root/OTA/SSH/Bridge реализованы; полный сброс и первичная установка через мастер ещё требуют аппаратного испытания.'},
     {'name':'Станция 2','ids':['YNDX-00051'],'status':'implemented','note':'Адаптер yandexmidi/UBIFS. Не путать с Миди и Android-платформой Макс.'},

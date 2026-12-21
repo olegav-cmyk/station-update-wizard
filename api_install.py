@@ -1,10 +1,11 @@
 """Configure official DeepSeek/Gemini APIs without changing other providers."""
-import copy,json,re,traceback,urllib.request,urllib.error,uuid
+import copy,json,re,traceback,urllib.request,urllib.error,urllib.parse,uuid
 from core import Device,WizardError,require,save
 
 NAMES={'deepseek':'DeepSeek','gemini':'Google Gemini'}
 DEFAULT_MODELS={'deepseek':'deepseek-flash','gemini':'gemini-3.8-flash'}
-PREFIXES={'deepseek':'дипсика|дипсик|deepseek','gemini':'гемини|джемини|gemini'}
+PREFIXES={'deepseek':'китайца|китаец|китайцу|дипсика|дипсик|deepseek','gemini':'гемини|джемини|gemini'}
+REASONING={'none','low','medium','high','xhigh'}
 BRIDGE='/data/opt/quasar-bridge';AUTH=BRIDGE+'/api-providers.json'
 
 def validate_options(provider,key,model):
@@ -12,19 +13,46 @@ def validate_options(provider,key,model):
     require(isinstance(key,str) and re.fullmatch(r'[!-~]{16,4096}',key),'Введите действующий API-ключ сервиса без пробелов.')
     require(isinstance(model,str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,100}',model),'Проверьте идентификатор модели.')
 
-def validate_credentials(provider,key,model,credentials=None):
+def validate_reasoning(provider,value):
+    require(value is None or isinstance(value,str),'Неверный уровень рассуждений DeepSeek.')
+    value=(value or '').strip()
+    if not value:return ''
+    require(provider=='deepseek','Уровень рассуждений поддерживается только для DeepSeek.')
+    require(value in REASONING,'Выберите уровень рассуждений DeepSeek.')
+    return value
+
+def validate_web_search(provider,value,account=False):
+    require(isinstance(value,bool),'Неверное значение поиска в интернете.')
+    if not value:return False
+    require(provider=='deepseek','Поиск в интернете поддерживается только для DeepSeek.')
+    require(not account,'Поиск в интернете доступен для DeepSeek через API-ключ, а не через аккаунт Harness.')
+    return True
+
+def validate_base_url(value):
+    require(value is None or isinstance(value,str),'Адрес сервера-посредника должен быть строкой.')
+    value=(value or '').strip()
+    if not value:return ''
+    parsed=urllib.parse.urlsplit(value)
+    require(bool(parsed.hostname) and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment and (parsed.scheme=='https' or (parsed.scheme=='http' and parsed.hostname in ['127.0.0.1','localhost'])),'Адрес сервера-посредника должен быть HTTPS (http допустим только для 127.0.0.1).')
+    return value.rstrip('/')
+
+def validate_credentials(provider,key,model,credentials=None,base_url=''):
+    base=validate_base_url(base_url)
     if credentials is None:
-        validate_options(provider,key,model);return {'auth_mode':'api_key','api_key':key}
+        validate_options(provider,key,model)
+        require(not base or provider=='deepseek','Свой сервер-посредник поддерживается только для DeepSeek.')
+        return {'auth_mode':'api_key','api_key':key,**({'base_url':base} if base else {})}
+    require(not base,'Свой сервер-посредник не сочетается со входом через аккаунт.')
     validate_options(provider,'validation-only-key',model)
     require(isinstance(credentials,dict) and credentials.get('auth_mode')=='account','Неверный способ входа.')
     fields=['account_token'] if provider=='deepseek' else ['refresh_token','client_id','client_secret','project']
     for field in fields:require(isinstance(credentials.get(field),str) and 0<len(credentials[field])<=8192 and all(33<=ord(c)<=126 for c in credentials[field]),'Аккаунт не выдал необходимые данные автономного доступа.')
     return {'auth_mode':'account',**{field:credentials[field] for field in fields}}
 
-def configure(cfg,env,providers,provider,key,model,credentials=None):
-    credential=validate_credentials(provider,key,model,credentials);cfg=copy.deepcopy(cfg);providers=copy.deepcopy(providers)
+def configure(cfg,env,providers,provider,key,model,credentials=None,base_url='',reasoning_effort='',web_search=False):
+    credential=validate_credentials(provider,key,model,credentials,base_url);reasoning=validate_reasoning(provider,reasoning_effort);search=validate_web_search(provider,web_search,credentials is not None);cfg=copy.deepcopy(cfg);providers=copy.deepcopy(providers)
     require(isinstance(providers,dict),'Файл API-провайдеров повреждён.')
-    providers[provider]={**credential,'model':model,'max_tokens':1024}
+    providers[provider]={**credential,'model':model,'max_tokens':1024,**({'reasoning_effort':reasoning} if reasoning else {}),**({'web_search':True} if search else {})}
     cfg['mode']='hybrid';cfg['listen_after_reply']=True
     cfg['local_progress']={**cfg.get('local_progress',{}),'enabled':True,'after_ms':2000,'interval_ms':4000}
     routing=cfg.setdefault('routing',{});require(routing.get('default_route','yandex')=='yandex','Сначала верните штатную Алису маршрутом по умолчанию.')
@@ -59,11 +87,29 @@ def check_deepseek_balance(credential):
     except WizardError:raise
     except (OSError,ValueError):return None
 
-def install(app,host,provider,key,model,credentials=None):
-    credential=validate_credentials(provider,key,model,credentials)
-    if provider=='deepseek':check_deepseek_balance(credential)
+def remember_options(provider,auth_mode,model,base_url='',reasoning_effort='',web_search=False):
+    require(model is None or isinstance(model,str),'Проверьте идентификатор модели.')
+    validate_options(provider,'validation-only-key',(model or DEFAULT_MODELS[provider]).strip());model=(model or DEFAULT_MODELS[provider]).strip()
+    require(auth_mode in ['api_key','account'],'Выберите способ входа.')
+    if auth_mode=='account':return {'auth_mode':'account','model':model,'base_url':'','reasoning_effort':'','web_search':False}
+    if provider=='gemini':return {'auth_mode':'api_key','model':model,'base_url':'','reasoning_effort':'','web_search':False}
+    return {'auth_mode':'api_key','model':model,'base_url':validate_base_url(base_url),'reasoning_effort':validate_reasoning(provider,reasoning_effort),'web_search':validate_web_search(provider,web_search,False)}
+
+def existing_key(app,host,provider):
+    with Device(app.coordinator.profiles[host]) as d:
+        try:cfg=json.loads(d.read(AUTH)).get(provider,{})
+        except Exception:return ''
+    return cfg.get('api_key','') if isinstance(cfg,dict) and cfg.get('auth_mode','api_key')=='api_key' else ''
+
+def install(app,host,provider,key,model,credentials=None,base_url='',reasoning_effort='',web_search=False):
+    if credentials is None and not key:
+        key=existing_key(app,host,provider)
+        require(bool(key),'Введите действующий API-ключ сервиса без пробелов.')
+    credential=validate_credentials(provider,key,model,credentials,base_url);reasoning=validate_reasoning(provider,reasoning_effort);search=validate_web_search(provider,web_search,credentials is not None)
+    if provider=='deepseek' and not credential.get('base_url'):check_deepseek_balance(credential)
     from applications import ensure_bridge,install_act_support,expert,EXPERT
-    manifest=json.loads((EXPERT/'manifest.json').read_text(encoding='utf-8'));require(manifest.get('api_providers_revision')==1,'В комплекте нет Bridge с поддержкой DeepSeek/Gemini.')
+    manifest=json.loads((EXPERT/'manifest.json').read_text(encoding='utf-8'))
+    require(manifest.get('api_providers_revision')==1 and (not credential.get('base_url') or manifest.get('api_base_url_revision')==1) and (not search or manifest.get('deepseek_web_search_revision',0)>=2),'В комплекте нет Bridge с поддержкой выбранного API.')
     ensure_bridge(app,host)
     with Device(app.coordinator.profiles[host]) as d:
         env=d.read(BRIDGE+'/runtime.env').decode();has_expert=d.run('if test -s /data/opt/alice-expert/auth.json && test -s /data/opt/alice-expert/session.json; then echo yes; fi').strip()==b'yes'
@@ -74,7 +120,7 @@ def install(app,host,provider,key,model,credentials=None):
         before=d.read(BRIDGE+'/config.json');env=d.read(BRIDGE+'/runtime.env');present=d.run('if test -f '+AUTH+'; then echo yes; fi').strip()==b'yes';auth=d.read(AUTH) if present else b'{}'
         try:providers=json.loads(auth)
         except ValueError:raise WizardError('Прежний файл API-провайдеров повреждён. Он оставлен без изменений.')
-        cfg,newenv,providers=configure(json.loads(before),env.decode(),providers,provider,key,model,credentials)
+        cfg,newenv,providers=configure(json.loads(before),env.decode(),providers,provider,key,model,credentials,base_url,reasoning,search)
         (folder/'config.before').write_bytes(before);(folder/'env.before').write_bytes(env);(folder/'api.before.PRIVATE.json').write_bytes(auth)
         save(folder/'config.new',cfg);(folder/'env.new').write_text(newenv,encoding='utf-8',newline='\n');save(folder/'api.new.PRIVATE.json',providers)
         d.run('umask 077; mkdir '+stage)
@@ -90,7 +136,7 @@ sh {BRIDGE}/app/control.sh restart
         try:
             d.run('set -e; cp '+stage+'/config.new '+BRIDGE+'/config.json; cp '+stage+'/env.new '+BRIDGE+'/runtime.env; cp '+stage+'/api.new.PRIVATE.json '+AUTH+'; chmod 600 '+AUTH+'; sh '+BRIDGE+'/app/control.sh check; sh '+BRIDGE+'/app/control.sh restart')
             app.event('application',{'host':host,'message':'Проверка API-доступа '+NAMES[provider]+' контрольным вопросом…'})
-            answer=expert.Installer(EXPERT,app.private,{},lambda *a:None).query(d.client,'спроси у '+{'deepseek':'дипсика','gemini':'гемини'}[provider]+', сколько будет два плюс два? Ответь только числом.')
+            answer=expert.Installer(EXPERT,app.private,{},lambda *a:None).query(d.client,'спроси у '+{'deepseek':'китайца','gemini':'гемини'}[provider]+', сколько будет два плюс два? Ответь только числом.')
             require(re.sub(r'[^а-яё0-9]','',answer['answer'].lower()) in ['4','четыре'],'Сервис не подтвердил контрольный ответ. Проверьте ключ, баланс и доступность модели.')
         except Exception as error:
             (folder/'failure.PRIVATE.log').write_text(traceback.format_exc(),encoding='utf-8')
@@ -114,4 +160,5 @@ def update(app,host,provider):
     with Device(app.coordinator.profiles[host]) as d:
         try:cfg=json.loads(d.read(AUTH))[provider]
         except Exception:raise WizardError('Сначала установите '+NAMES.get(provider,provider)+' и задайте API-ключ.')
-    install(app,host,provider,cfg.get('api_key',''),cfg.get('model',DEFAULT_MODELS[provider]),cfg if cfg.get('auth_mode')=='account' else None)
+    account=cfg.get('auth_mode')=='account'
+    install(app,host,provider,cfg.get('api_key',''),cfg.get('model',DEFAULT_MODELS[provider]),cfg if account else None,'' if account else cfg.get('base_url',''),cfg.get('reasoning_effort',''),cfg.get('web_search',False))

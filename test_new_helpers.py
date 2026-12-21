@@ -93,6 +93,72 @@ class APIConfigurationTests(unittest.TestCase):
             for provider,key,model in [('claude','fixture-key-123456','model'),('deepseek','short','model'),('gemini','fixture-key-123456','model;reboot')]:
                 with self.assertRaises(WizardError):api.install(Mock(),'192.168.1.20',provider,key,model)
             device.assert_not_called()
+    def test_deepseek_relay_url_validation_and_credentials(self):
+        self.assertEqual(api.validate_base_url('https://api.modeler.market/v1/'),'https://api.modeler.market/v1')
+        self.assertEqual(api.validate_base_url(''),'')
+        for bad in ['http://relay.example/v1','https://user:pass@relay.example/v1','https://relay.example/v1?x=1','https://relay.example/v1#x','ftp://relay.example/v1','https:///v1']:
+            with self.subTest(bad=bad),self.assertRaises(WizardError):api.validate_base_url(bad)
+        cred=api.validate_credentials('deepseek','fixture-key-123456','deepseek-v4.1-flash-1214',None,'https://api.modeler.market/v1/')
+        self.assertEqual(cred,{'auth_mode':'api_key','api_key':'fixture-key-123456','base_url':'https://api.modeler.market/v1'})
+        with self.assertRaises(WizardError):api.validate_credentials('gemini','fixture-key-123456','model',None,'https://api.modeler.market/v1')
+        with self.assertRaises(WizardError):api.validate_credentials('deepseek','fixture-key-123456','model',{'auth_mode':'account','account_token':'fixture-account-token'},'https://api.modeler.market/v1')
+    def test_deepseek_relay_stores_base_url_and_skips_official_balance(self):
+        cfg,env,creds=api.configure({},'',{},'deepseek','fixture-key-123456','deepseek-v4.1-flash-1214',None,'https://api.modeler.market/v1/')
+        self.assertEqual(creds['deepseek']['base_url'],'https://api.modeler.market/v1');self.assertEqual(creds['deepseek']['model'],'deepseek-v4.1-flash-1214')
+        app=Mock();app.coordinator.profiles={'192.168.1.20':{}}
+        with patch('api_install.check_deepseek_balance') as balance,patch('applications.ensure_bridge'),patch('api_install.Device',side_effect=WizardError('stop-after-balance')),self.assertRaisesRegex(WizardError,'stop-after-balance'):
+            api.install(app,'192.168.1.20','deepseek','fixture-key-123456','deepseek-v4.1-flash-1214',None,'https://api.modeler.market/v1')
+        balance.assert_not_called()
+    def test_deepseek_reasoning_level_validation_and_storage(self):
+        self.assertEqual(api.validate_reasoning('deepseek','high'),'high')
+        self.assertEqual(api.validate_reasoning('deepseek',''),'')
+        for bad in ['turbo','max','MAX']:
+            with self.subTest(bad=bad),self.assertRaises(WizardError):api.validate_reasoning('deepseek',bad)
+        with self.assertRaises(WizardError):api.validate_reasoning('gemini','high')
+        cfg,env,creds=api.configure({},'',{},'deepseek','fixture-key-123456','deepseek-v4.1-flash-1214',None,'https://api.modeler.market/v1/','xhigh')
+        self.assertEqual(creds['deepseek']['reasoning_effort'],'xhigh')
+        with patch.object(api,'Device') as device,self.assertRaises(WizardError):
+            api.install(Mock(),'192.168.1.20','deepseek','fixture-key-123456','deepseek-v4.1-flash-1214',None,'https://api.modeler.market/v1','turbo')
+        device.assert_not_called()
+    def test_deepseek_web_search_api_key_and_account_rejected(self):
+        with self.assertRaises(WizardError):api.validate_web_search('gemini',True)
+        with self.assertRaises(WizardError):api.validate_web_search('deepseek',True,True)
+        with self.assertRaises(WizardError):api.validate_web_search('deepseek','yes')
+        self.assertTrue(api.validate_web_search('deepseek',True))
+        self.assertTrue(api.validate_web_search('deepseek',True,False))
+        self.assertFalse(api.validate_web_search('deepseek',False))
+        cfg,env,creds=api.configure({},'',{},'deepseek','fixture-key-123456','deepseek-flash',None,'','medium',True)
+        self.assertTrue(creds['deepseek']['web_search']);self.assertEqual(creds['deepseek']['reasoning_effort'],'medium');self.assertNotIn('base_url',creds['deepseek'])
+        cfg,env,creds=api.configure({},'',{},'deepseek','fixture-key-123456','deepseek-v4.1-flash-1214',None,'https://api.modeler.market/v1','medium',True)
+        self.assertTrue(creds['deepseek']['web_search']);self.assertEqual(creds['deepseek']['base_url'],'https://api.modeler.market/v1')
+        with self.assertRaises(WizardError):api.configure({},'',{},'deepseek','validation-only-key','deepseek-flash',{'auth_mode':'account','account_token':'a'*40},'','medium',True)
+    def test_remembered_api_options_keep_model_relay_and_search_without_key(self):
+        opts=api.remember_options('deepseek','api_key','deepseek-v4.1-flash-1214','https://api.modeler.market/v1/','high',True)
+        self.assertEqual(opts,{'auth_mode':'api_key','model':'deepseek-v4.1-flash-1214','base_url':'https://api.modeler.market/v1','reasoning_effort':'high','web_search':True});self.assertNotIn('api_key',opts)
+        self.assertEqual(api.remember_options('deepseek','account','deepseek-flash','https://api.modeler.market/v1','high',True),{'auth_mode':'account','model':'deepseek-flash','base_url':'','reasoning_effort':'','web_search':False})
+        self.assertEqual(api.remember_options('gemini','api_key','gemini-3.8-flash','https://ignored.example','high',True),{'auth_mode':'api_key','model':'gemini-3.8-flash','base_url':'','reasoning_effort':'','web_search':False})
+        self.assertEqual(api.remember_options('deepseek','api_key','','',),{'auth_mode':'api_key','model':'deepseek-flash','base_url':'','reasoning_effort':'','web_search':False})
+        for args in [('claude','api_key','model'),('deepseek','token','model'),('deepseek','api_key','bad model'),('deepseek','api_key','model','http://evil.example/v1')]:
+            with self.subTest(args=args),self.assertRaises(WizardError):api.remember_options(*args)
+    def test_remember_options_rejects_non_string_and_malformed_types(self):
+        for args in [('deepseek','api_key',123),('deepseek','api_key','model','https://relay.example/v1?x=1'),('deepseek','api_key','model',123),('deepseek','api_key','model','',123)]:
+            with self.subTest(args=args),self.assertRaises(WizardError):api.remember_options(*args)
+        with self.assertRaises(WizardError):api.validate_base_url(['https://relay.example/v1'])
+        with self.assertRaises(WizardError):api.validate_reasoning('deepseek',{'x':1})
+    def test_station1_write_script_rejects_missing_or_relative_image(self):
+        from android_root import write_script,ROOT_SHA
+        for value in [None,'boot-root.img','/data/opt/boot-root.img']:
+            with self.subTest(value=value),self.assertRaises(WizardError):write_script(ROOT_SHA,None,image_path=value)
+    def test_existing_api_key_is_reused_for_blank_field(self):
+        app=Mock();app.coordinator.profiles={'192.168.1.20':{}}
+        with patch.object(api,'Device') as device:
+            ctx=device.return_value.__enter__.return_value
+            ctx.read.return_value=json.dumps({'deepseek':{'auth_mode':'api_key','api_key':'fixture-key-123456'}}).encode()
+            self.assertEqual(api.existing_key(app,'192.168.1.20','deepseek'),'fixture-key-123456')
+            ctx.read.return_value=json.dumps({'deepseek':{'auth_mode':'account','account_token':'fixture-token'}}).encode()
+            self.assertEqual(api.existing_key(app,'192.168.1.20','deepseek'),'')
+            ctx.read.side_effect=FileNotFoundError()
+            self.assertEqual(api.existing_key(app,'192.168.1.20','deepseek'),'')
 
 class AccountTests(unittest.TestCase):
     def test_callback_rejects_wrong_host_state_duplicate_and_replay(self):

@@ -12,7 +12,7 @@ def install_application(app,host,application,options):
         if mode=='account':
             from provider_accounts import authorize
             credentials=authorize(app,host,application)
-        result=install(app,host,application,options.get('api_key',''),options.get('model') or DEFAULT_MODELS[application],credentials)
+        result=install(app,host,application,options.get('api_key',''),options.get('model') or DEFAULT_MODELS[application],credentials,options.get('base_url','') if mode=='api_key' else '',options.get('reasoning_effort','') if application=='deepseek' else '',options.get('web_search',False) if application=='deepseek' else False)
         if mode=='account':app.providers.sessions[host].update(status='complete',message='Автономный доступ установлен и проверен на колонке.')
         return result
     if application=='ssh':return app.rooting.finish(host)

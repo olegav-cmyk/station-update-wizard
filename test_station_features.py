@@ -8,6 +8,14 @@ class ConfigurationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             c=self.config(td);c.merge({'phone_hotspot':{'ssid':'Alice-Test','password':'fixture-password'}});c.write()
             self.assertNotIn('fixture-password',c.path.read_text());self.assertNotIn('password_protected',json.dumps(c.public()));self.assertTrue(c.public()['phone_hotspot']['password_saved']);self.assertNotIn('password_saved',c.export()['phone_hotspot']);self.assertEqual(configuration.unprotect(c.data['phone_hotspot']['password_protected']),'fixture-password')
+    def test_api_provider_defaults_are_persisted_without_secrets_and_validated(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=self.config(td);saved={'deepseek':{'auth_mode':'api_key','model':'deepseek-v4.1-flash-1214','base_url':'https://api.modeler.market/v1','reasoning_effort':'high','web_search':True},'gemini':{'auth_mode':'api_key','model':'gemini-3.8-flash','base_url':'','reasoning_effort':'','web_search':False}}
+            c.merge({'api_providers':saved});c.write();self.assertEqual(c.public()['api_providers'],saved);self.assertNotIn('api_key',c.public()['api_providers']['deepseek'])
+            before=copy.deepcopy(c.data)
+            for bad in [{'claude':{'model':'x'}},{'deepseek':{'model':'bad model'}},{'deepseek':{'base_url':'http://evil.example/v1'}},{'deepseek':{'reasoning_effort':'turbo'}},{'deepseek':{'web_search':'yes'}},{'gemini':{'base_url':'https://api.modeler.market/v1'}},{'deepseek':{'api_key':'must-not-save'}}]:
+                with self.subTest(bad=bad),self.assertRaises(core.WizardError):c.merge({'api_providers':bad})
+                self.assertEqual(c.data,before)
     def test_invalid_phone_hotspot_import_is_atomic(self):
         with tempfile.TemporaryDirectory() as td:
             c=self.config(td);before=copy.deepcopy(c.data)
@@ -37,6 +45,14 @@ class ConfigurationTests(unittest.TestCase):
             home=Path(t);ssh=home/'.ssh';ssh.mkdir();(ssh/'id_ed25519').write_text('fixture');(ssh/'known_hosts').write_text('');(ssh/'config').write_text('Host trusted-station\n HostName 192.168.1.20\n User root\n Port 2222\n HostKeyAlias station-key\n UserKnownHostsFile '+str(ssh/'known_hosts')+'\n')
             with patch.object(Path,'home',return_value=home):c=configuration.Configuration(home/'private')
             self.assertEqual(c.data['profiles']['192.168.1.20']['alias'],'station-key');self.assertEqual(c.data['profiles']['192.168.1.20']['known_hosts'],str(ssh/'known_hosts'))
+    def test_profile_moves_to_new_ip_by_device_id(self):
+        with tempfile.TemporaryDirectory() as t:
+            c=core.Coordinator(t)
+            c.jobs={'job1':{'id':'job1','host':'192.168.2.242','created':0}}
+            c.profiles={'192.168.2.242':{'host':'192.168.2.242','name':'Склад','device_id':'DEV1','alias':'keep-alias','key':'k','known_hosts':'kh','port':2222,'username':'root'},'192.168.0.242':{'host':'192.168.0.242','name':'Склад','device_id':'DEV1','alias':'','key':'default','known_hosts':'default','port':2222,'username':'root'}}
+            self.assertTrue(c.adopt_profile('192.168.0.242','DEV1'))
+            self.assertNotIn('192.168.2.242',c.profiles);p=c.profiles['192.168.0.242']
+            self.assertEqual((p['alias'],p['key'],p['known_hosts']),('keep-alias','k','kh'));self.assertEqual(p['name'],'Склад');self.assertEqual(c.jobs['job1']['host'],'192.168.0.242')
 
 class InventoryTests(unittest.TestCase):
     def test_failed_ssh_never_claims_root_is_absent(self):

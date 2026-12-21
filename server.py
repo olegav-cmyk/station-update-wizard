@@ -66,6 +66,11 @@ class Application:
                     steps=result['steps']
                     if not steps or steps[-1]['message']!=data['message']:
                         steps.append({'time':result['updated'],'message':data['message']});del steps[:-20]
+    def remember_chatgpt(self,model,reasoning):
+        self.configuration.merge({'chatgpt':{'model':model,'reasoning':reasoning}});self.configuration.write()
+    def remember_api_options(self,application,options):
+        from api_install import remember_options
+        self.configuration.merge({'api_providers':{application:remember_options(application,options.get('auth_mode','api_key'),options.get('model',''),options.get('base_url',''),options.get('reasoning_effort',''),options.get('web_search',False))}});self.configuration.write()
     def state(self):
         from inventory import thumbnail
         from model_catalog import public as compatibility
@@ -114,9 +119,18 @@ class Application:
         threading.Thread(target=self.work,args=(copy.deepcopy(body),),daemon=True).start()
     def refresh(self,hosts):
         from inventory import refresh
-        return refresh(self,list(dict.fromkeys(hosts)))
+        result=refresh(self,list(dict.fromkeys(hosts)))
+        for provider in ['deepseek','gemini']:
+            if provider in self.settings.get('api_providers',{}):continue
+            for info in self.coordinator.devices.values():
+                p=next((x for x in info.get('programs',[]) if x.get('id')==provider and x.get('installed') and x.get('model')),None)
+                if not p:continue
+                try:self.remember_api_options(provider,{'auth_mode':p.get('auth_mode','api_key'),'model':p.get('model'),'base_url':p.get('base_url',''),'reasoning_effort':p.get('reasoning_effort',''),'web_search':bool(p.get('web_search'))})
+                except Exception:continue
+                if provider in self.settings.get('api_providers',{}):break
+        return result
     def work(self,b):
-        c=self.coordinator;action=b['action'];host=b.get('host','');keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','cancel-native','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','experimental-ssh','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','phone-home-check','phone-stop','phone-recover','bridge-build','bridge-build-install']
+        c=self.coordinator;action=b['action'];host=b.get('host','');keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','cancel-native','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','experimental-ssh','experimental-root-boot','experimental-root-restore','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','phone-home-check','phone-stop','phone-recover','bridge-build','bridge-build-install']
         if keep_awake:
             import ctypes
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
@@ -128,10 +142,15 @@ class Application:
                 require(b.get('application') not in ['amnezia','ssh'],'Обновление VPN/SSH этого маршрута пока не реализовано. Используйте модельный этап SSH.')
                 with Device(c.profiles[host]) as checked:application_identity(checked)
             if action=='discover':
-                for d in discover_mdns():self.discovered[d['host']]=d
+                found={}
+                for d in discover_mdns():found[d['host']]=d
                 if b.get('cidr'):
-                    for d in scan_subnet(b['cidr']):self.discovered.setdefault(d['host'],d)
-                self.refresh([*self.discovered,*c.profiles]);self.builder.check();self.notice='Поиск завершён. Прошивки, Root, программы и место проверены автоматически.'
+                    for d in scan_subnet(b['cidr']):found.setdefault(d['host'],d)
+                self.discovered=found
+                self.refresh([*found,*c.profiles])
+                for h in list(c.devices):
+                    if h not in found and h not in c.profiles:c.devices.pop(h,None)
+                self.builder.check();self.notice='Поиск завершён. Прошивки, Root, программы и место проверены автоматически.'
             elif action=='bridge-check':self.builder.check();self.notice=self.builder.state.get('check_error') or self.builder.state.get('message','Проверка Bridge завершена.')
             elif action=='bridge-build':self.builder.build();self.notice=self.builder.state['message']
             elif action=='bridge-build-install':
@@ -174,7 +193,7 @@ class Application:
                 method=c.install_native if b.get('method','native')=='native' else c.install
                 if park:method(job['id'],target,park_bridge=True)
                 else:method(job['id'],target)
-                self.refresh([host]);self.notice=job['message'] if job.get('phase')!='complete' else 'Обновление и восстановление завершены. OTA выключено.'
+                self.refresh([host]);self.notice=job['message'] if job.get('phase')!='complete' or job.get('checks_failed') else 'Обновление и восстановление завершены. OTA выключено.'
             elif action=='cancel-native':
                 from native_ota import cancel
                 job=c.jobs[b['job']]
@@ -190,16 +209,23 @@ class Application:
                 return_before_apply(c,job,remove_upload=job.get('method')=='pc-file')
                 c.record(job,'upload_failed' if job.get('method')=='pc-file' else 'native_failed','Bridge возвращён с ПК и проверен. Новая прошивка не применена.');self.refresh([job['host']]);self.notice='Bridge возвращён и проверен.'
             elif action=='resume':
-                c.resume(b['job']);job=c.jobs[b['job']];self.refresh([job['host']]);self.notice=job['message'] if job.get('phase')!='complete' else 'Восстановление завершено.'
+                c.resume(b['job']);job=c.jobs[b['job']];self.refresh([job['host']]);self.notice=job['message'] if job.get('phase')!='complete' or job.get('checks_failed') else 'Восстановление завершено.'
             elif action=='install-chatgpt':
-                chat=self.settings['chatgpt'];self.providers.chatgpt(host,b.get('model') or chat['model'],b.get('reasoning') or chat['reasoning']);self.refresh([host]);self.notice='ChatGPT установлен и проверен.'
-            elif action=='configure-chatgpt':self.providers.configure(host,b['model'],b['reasoning']);self.refresh([host]);self.notice='Модель и ожидание ChatGPT сохранены.'
+                chat=self.settings['chatgpt'];model=b.get('model') or chat['model'];reasoning=b.get('reasoning') or chat['reasoning'];self.providers.chatgpt(host,model,reasoning);self.remember_chatgpt(model,reasoning);self.refresh([host]);self.notice='ChatGPT установлен и проверен.'
+            elif action=='configure-chatgpt':self.providers.configure(host,b['model'],b['reasoning']);self.remember_chatgpt(b['model'],b['reasoning']);self.refresh([host]);self.notice='Модель и ожидание ChatGPT сохранены.'
             elif action=='expert-mode':
                 from applications import install_act_support
                 install_act_support(self,host,b.get('mode'));self.refresh([host]);self.notice='Режим '+('Действуй' if b['mode']=='act' else 'Эксперт')+' сохранён. Отдельный вызов «спроси у агента» также доступен.'
             elif action=='expert-chats':
                 from expert_chats import configure
                 configure(self,host,b.get('mode'),b.get('title',''));self.refresh([host]);self.notice='Режим выбора чата сохранён на колонке. Перезапуск Bridge не требуется.'
+            elif action=='configure-expert':
+                from applications import install_act_support
+                from expert_chats import configure
+                mode=b.get('mode');require(mode in ['expert','act'],'Выберите режим Эксперт или Действуй.')
+                install_act_support(self,host,mode)
+                configure(self,host,b.get('chat_mode'),b.get('chat_title',''))
+                self.refresh([host]);self.notice='Настройки Алисы-Эксперта сохранены.'
             elif action=='update-expert':
                 from applications import update_expert
                 update_expert(self,host);self.refresh([host]);self.notice='Алиса-Эксперт обновлена из комплекта мастера. Выбранный режим и авторизации сохранены.'
@@ -215,6 +241,9 @@ class Application:
                     try:self.refresh([host])
                     except Exception:pass
                     raise
+                if application in ['deepseek','gemini']:self.remember_api_options(application,b)
+                elif application=='chatgpt':
+                    chat=self.settings['chatgpt'];self.remember_chatgpt(b.get('model') or chat['model'],b.get('reasoning') or chat['reasoning'])
                 self.refresh([host]);self.notice=NAMES[application]+': установка и проверки завершены.'
             elif action=='wifi-login':self.wifi.account.login();self.notice=self.wifi.account.public()['message']
             elif action=='wifi-logout':self.wifi.account.logout();self.notice=self.wifi.account.public()['message']
@@ -253,6 +282,12 @@ class Application:
             elif action=='phone-home-check':self.phone.home_check(host,b.get('home_host',''));self.notice=self.phone.sessions[host]['message']
             elif action=='phone-recover':self.phone.recover(host);self.notice=self.phone.sessions[host]['message']
             elif action=='experimental-ssh':self.experimental.install_ssh(host,b.get('confirmation'),b.get('ack'));self.notice='Экспериментальная установка SSH завершена.'
+            elif action=='experimental-root-boot':
+                from android_root import install
+                install(self.experimental,host,b.get('confirmation'),b.get('ack'));self.notice='Root boot Станции 1 записан и проверен после перезагрузки.'
+            elif action=='experimental-root-restore':
+                from android_root import restore
+                restore(self.experimental,host,b.get('confirmation'),b.get('ack'));self.notice='Исходный boot Станции 1 восстановлен и проверен после перезагрузки.'
             elif action in ['experimental-ca-prepare','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot']:
                 import retail_ca
                 if action=='experimental-ca-prepare':retail_ca.prepare(self.experimental,host)

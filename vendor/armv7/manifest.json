@@ -1,8 +1,8 @@
 {
-  "package_version": "0.2.5-armv7",
+  "package_version": "0.2.10-armv7",
   "base": "Quasar Bridge v0.8.2 plus Expert, Act mode and native voice-session fixes",
   "architecture": "linux-armv7",
-  "binary_sha256": "b32f14994aa0e731f8705e0dacc33ab964441d684725aaf79e757c75ad8822f7",
+  "binary_sha256": "4473b4b56276bbcccc786bf7a615121889d804aa15f2d2931a0fbf496c82e817",
   "supported_firmware": [
     "0.369.1.46.4778262943.20261013.299",
     "0.369.1.46.4793639783.20261020.295",
@@ -11,9 +11,9 @@
     "0.377.1.17.4889504775.20261125.307",
     "0.377.1.17.4889499671.20261125.303"
   ],
-  "modified": "2026-12-06",
+  "modified": "2026-12-21",
   "build": {
-    "go": "go1.27.4",
+    "go": "go version go1.27.5 windows/amd64",
     "GOOS": "linux",
     "GOARCH": "arm",
     "CGO_ENABLED": "0",
@@ -24,14 +24,14 @@
     "GOARM": "7"
   },
   "upstream_commit": "8bec6a441b264c4638c704ced94b0f78856b221d",
-  "install_archive_sha256": "78ad1b6acdc962f28eabc3759fbda5eb907ce9e6de730f2256931f4ae2ed4d6b",
-  "integration": "Station Wizard 0.8.16; persistent ChatGPT station chat; Expert/Act chats; DeepSeek and Gemini",
+  "install_archive_sha256": "ee5fbb0f5df689f07579299b36fe3d3caf802a13a35bc1efe7a5d478983a78e1",
+  "integration": "Station Wizard 0.9.4; persistent ChatGPT station chat; persistent DeepSeek station chat, reasoning effort and web search (relay web_search + official deepseek_web_search); Expert/Act chats; DeepSeek (official API, account, OpenAI-compatible relay base_url, voice trigger «спроси у китайца») and Gemini",
   "act_support_revision": 1,
-  "corresponding_source_sha256": "6cefec5cec409cbaeac173377ad4404bc7b9db31b177d505f0def45c8357f731",
+  "corresponding_source_sha256": "6bee2a7b9fabee7080a7abeea77bee6ee56a50ac76e43a424a50c9c443996fbf",
   "automatic_bridge_retirement": true,
   "bridge_version": "0.8.2",
   "api_providers_revision": 1,
-  "patch_sha256": "ed8ac07f28939b9b647c17af77d32b33b65484fb840d15906a63b85e328b1188",
+  "patch_sha256": "8bfe9de11dea9cc1aebf0329e3e4322298ba734507436e5f56d2b46665f0d1f5",
   "expert_chat_revision": 1,
   "expert_chat_modes": [
     "station",
@@ -50,14 +50,18 @@
   "chatgpt_chat_voice_owner_verified": false,
   "additional_provider_without_primary_revision": 1,
   "additional_provider_without_primary_fixture_verified": true,
+  "api_base_url_revision": 1,
+  "deepseek_chat_revision": 1,
+  "deepseek_reasoning_revision": 1,
+  "deepseek_web_search_revision": 2,
   "binary": "quasar-bridge-armv7",
   "archive": "bridge-armv7.tar.gz",
   "source_archive": "../expert/corresponding-source.zip",
   "hardware_tested": false,
   "host_fixture_tests_passed": false,
   "test_fixture": "provider-tests-armv7.gz",
-  "test_fixture_sha256": "72905166a87d9d24a515ff0df4521e4dfa5cd183d0f1832632ac5ba90538a7d7",
-  "test_binary_sha256": "48178149f8ff98c183576ec454153c055daab961e0822dc884285ff4f641d68a",
-  "test_binary_bytes": 40243756,
+  "test_fixture_sha256": "032b29ad6a35607742f0eaa816aa371c6a71afd4c3d03129de3455d0a692416c",
+  "test_binary_sha256": "7fe586df9f1265195181aa512da1562caac6d38bf505c7ecfd0dfe9bf264af54",
+  "test_binary_bytes": 40328203,
   "test_fixture_compiled": true
 }

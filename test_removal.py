@@ -40,6 +40,64 @@ class RemovalTests(unittest.TestCase):
         bash=Path('C:/Program Files/Git/bin/bash.exe')
         if bash.exists():
             result=subprocess.run([str(bash),'-n'],input=script,text=True,capture_output=True);self.assertEqual(result.returncode,0,result.stderr)
+    def test_api_provider_removal_detaches_only_its_route_and_entry(self):
+        cfg={'mode':'hybrid','llm_model':'fixture','routing':{'default_route':'yandex','rules':[{'name':'ask_deepseek','route':'llm'},{'name':'ask_gemini','route':'llm'},{'name':'custom','route':'yandex'}]},'llm_strip_prefixes':['спроси у китайца','спроси у дипсика','спроси у гемини','custom']}
+        after,_=removal.without_app(cfg,'QUASAR_API_PROVIDERS=/data/opt/quasar-bridge/api-providers.json\n','deepseek')
+        self.assertEqual([r['name'] for r in after['routing']['rules']],['ask_gemini','custom']);self.assertEqual(after['routing']['default_route'],'yandex')
+        self.assertEqual(after['llm_strip_prefixes'],['спроси у гемини','custom'])
+        api=removal.without_api_provider({'deepseek':{'api_key':'fixture-key-123456'},'gemini':{'api_key':'fixture-key-654321'}},'deepseek')
+        self.assertEqual(list(api),['gemini']);self.assertNotIn('deepseek',removal.without_api_provider({'deepseek':{},'gemini':{}},'deepseek'))
+        with self.assertRaises(core.WizardError):removal.without_api_provider({'deepseek':{}},'chatgpt')
+        stage='/data/opt/wizard-remove-'+'b'*32
+        script=removal.removal_script('deepseek',stage,removal.APPS['deepseek']['paths'],True,True,True,False,True)
+        self.assertIn('cp '+stage+'/api.new '+removal.BRIDGE+'/api-providers.json',script)
+        self.assertIn('cp '+stage+'/api.before '+removal.BRIDGE+'/api-providers.json',script)
+        self.assertIn('mv '+stage+'/removed-0 /data/opt/quasar-bridge/deepseek-chats',script)
+        self.assertNotIn('mv /data/opt/quasar-bridge/api-providers.json',script)
+        self.assertIn(removal.BRIDGE+'/deepseek-chats',removal.APPS['deepseek']['paths'])
+        self.assertEqual(removal.APPS['gemini']['paths'],[])
+        bash=Path('C:/Program Files/Git/bin/bash.exe')
+        if bash.exists():
+            result=subprocess.run([str(bash),'-n'],input=script,text=True,capture_output=True);self.assertEqual(result.returncode,0,result.stderr)
+    def test_deepseek_removal_updates_api_file_and_keeps_gemini(self):
+        with tempfile.TemporaryDirectory() as t:
+            app=Mock();app.private=Path(t);app.coordinator.profiles={'192.168.1.20':{}};app.coordinator.jobs={}
+            d=Mock();d.identity.return_value={'device_id':'fixture','firmware':'fixture'}
+            config=json.dumps(self.config()).encode();env=b'QUASAR_API_PROVIDERS=/data/opt/quasar-bridge/api-providers.json\n'
+            api_path=removal.BRIDGE+'/api-providers.json';chat=removal.BRIDGE+'/deepseek-chats'
+            state={'removed':False,'existing':{chat,removal.BRIDGE+'/config.json',removal.BRIDGE+'/runtime.env',removal.BRIDGE+'/app/control.sh',api_path}}
+            api_before=json.dumps({'deepseek':{'auth_mode':'api_key','api_key':'fixture-key-123456'},'gemini':{'auth_mode':'api_key','api_key':'fixture-key-654321'}}).encode()
+            api_after=json.dumps({'gemini':{'auth_mode':'api_key','api_key':'fixture-key-654321'}}).encode()
+            buf=io.BytesIO()
+            with tarfile.open(fileobj=buf,mode='w:') as tf:
+                for path in [chat,removal.BRIDGE+'/config.json',removal.BRIDGE+'/runtime.env',api_path]:
+                    item=tarfile.TarInfo(path.lstrip('/'));item.size=1;tf.addfile(item,io.BytesIO(b'x'))
+            out=Mock();out.read.side_effect=io.BytesIO(buf.getvalue()).read;out.channel.recv_exit_status.return_value=0;d.client.exec_command.return_value=(Mock(),out,Mock())
+            def run(command,**kwargs):
+                if command=='id -u':return b'0'
+                if command=='fw_printenv -n boot_to_recovery':return b'0'
+                if command.startswith('if test -e '):return b'yes' if command.split()[3].rstrip(';') in state['existing'] else b''
+                if command.startswith('readlink -f '):return ('/bkupgrade'+command[len('readlink -f '):]+'\n').encode()
+                if command.startswith('test ! -L '):return b''
+                if command.startswith('sh /data/opt/wizard-remove-'):
+                    state['existing'].discard(chat);state['removed']=True;return b'APPLICATION_REMOVED'
+                if command==removal.CONTROL+' status':return b'Bridge healthy'
+                if command.startswith(('umask 077; mkdir /data/opt/wizard-remove-','set -e; test ! -L /data/opt/wizard-remove-')):return b''
+                raise AssertionError(command)
+            d.run.side_effect=run
+            def read(path):
+                if path.endswith('config.json'):return config
+                if path.endswith('runtime.env'):return env
+                if path.endswith('api-providers.json'):return api_after if state['removed'] else api_before
+                if path=='/proc/mounts':return b'ubi0:rootfs / ubifs ro,relatime 0 0'
+                raise AssertionError(path)
+            d.read.side_effect=read
+            with patch.object(removal,'Device') as factory:
+                factory.return_value.__enter__.return_value=d;self.assertEqual(removal.remove(app,'192.168.1.20','deepseek','deepseek'),'DeepSeek')
+            folder=next((Path(t)/'application-backups').iterdir());manifest=json.loads((folder/'manifest.json').read_text())
+            self.assertIn(api_path,manifest['paths']);self.assertTrue((folder/'api.before.PRIVATE.json').exists());self.assertIn(b'deepseek',(folder/'api.before.PRIVATE.json').read_bytes())
+            self.assertEqual(json.loads((folder/'api.new.PRIVATE.json').read_text()),json.loads(api_after))
+            self.assertTrue((folder/'result.json').exists())
     def test_bad_backup_never_stops_or_moves_applications(self):
         with tempfile.TemporaryDirectory() as t:
             app=Mock();app.private=Path(t);app.coordinator.profiles={'192.168.1.20':{}};app.coordinator.jobs={}

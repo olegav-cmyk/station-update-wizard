@@ -1,4 +1,4 @@
-import copy,gzip,hashlib,json,struct,tarfile,tempfile,unittest
+import copy,gzip,hashlib,json,os,struct,tarfile,tempfile,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock,patch
@@ -15,7 +15,7 @@ def raw(adapter='cucumber'):
 class ModelTests(unittest.TestCase):
  def test_existing_firmware_models_are_unchanged(self):self.assertEqual(set(STABLE),{'yandexmini_2','yandexmidi'})
  def test_each_descriptor_has_a_pinned_primary_source_and_no_hardware_claim(self):
-  for m in catalog():self.assertIn('/9212b669a56feb98a0f73022b151fe442db46089/',m['source']);self.assertFalse(m['hardware_tested'])
+  for m in catalog():self.assertIn('/4ada1524e4d730b30e05b3c63179e17f914a6e26/',m['source']);self.assertFalse(m['hardware_tested'])
  def test_cucumber_is_not_station_2(self):self.assertEqual(detect('yandex,cucumber\x00amlogic,a5'),'cucumber');self.assertEqual(detect('yandex,station-midi'),'')
  def test_exact_dt_tokens_prevent_misclassification(self):self.assertEqual(detect('yandex,station-mini2'),'');self.assertEqual(detect('yandex,station-mini'),'yandexmini');self.assertEqual(detect('yandex,station-micro-other'),'')
  def test_street_model_property_is_an_exact_fallback(self):
@@ -128,11 +128,44 @@ class ManagerTests(unittest.TestCase):
    report=json.dumps(m.report(HOST),ensure_ascii=False)
    for value in ['SECRET',HOST,ID,'192.168.1.99','C:/private']:self.assertNotIn(value,report)
    self.assertIn('cucumber',report)
- def test_android_cannot_start_local_buildroot_server(self):
+ def test_android_without_confirmed_dns_route_cannot_start_local_server(self):
   with tempfile.TemporaryDirectory() as tmp:
-   m=self.manager(tmp);m.app.coordinator.profiles[HOST]['experimental_adapter']='max'
+   m=self.manager(tmp);m.app.coordinator.profiles[HOST]['experimental_adapter']='station1'
    with patch('experimental.urllib.request.urlopen') as download,self.assertRaisesRegex(WizardError,'Android'):m.prepare_server(HOST,'192.168.1.2')
    download.assert_not_called()
+ def test_max_local_server_route_is_enabled_for_adb_shell_only(self):
+  from rooting import CATALOG
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);m.app.coordinator.profiles[HOST]['experimental_adapter']='max'
+   adb=Path(tmp)/'adb.exe';adb.touch();m.app.settings['adb']=str(adb);m.app.networks=[{'address':'172.16.1.5'}];m.app.rooting.sessions={};m.app.rooting.start=MagicMock();m.app.router_dns.check=MagicMock();m.app.router_dns.apply=MagicMock()
+   with patch('experimental.download_asset') as download,patch('rooting.extract_checked'),patch('experimental.sha',return_value=CATALOG['oauth_sha256']):m.prepare_server(HOST,'172.16.1.5',manual_dns=True)
+   self.assertEqual(download.call_count,2);self.assertNotIn('target_dhcp',m.app.rooting.sessions[HOST]);self.assertEqual(m.app.rooting.sessions[HOST]['platform'],'max')
+ def test_station1_root_boot_probe_and_write_guard_are_exact(self):
+  from android_root import probe,write_script,STOCK_SHA,ROOT_SHA,IMAGE_SIZE
+  adb=MagicMock()
+  def shell(command,**kw):
+   values={'getprop ro.board.platform':'tulip','getprop ro.product.device':'yandexstation','getprop ro.product.name':'yandexstation','getprop ro.build.version.sdk':'23','id -u':'2000','getprop ro.debuggable':'0','getprop ro.build.fingerprint':'Yandex/yandexstation/yandexstation:6/MOB30J/20261013:user/release-keys','getprop ro.build.display.id':'MOB30J.20261013','cat /proc/sys/kernel/random/boot_id':'aaaabbbb-cccc-dddd-eeee-0123456789ab','/system/bin/busybox-smp cat /sys/class/block/mmcblk0p6/size':'32768','su 0 /system/bin/id -u':'0'}
+   if command in values:return values[command].encode()
+   if 'dd if=/dev/block/mmcblk0p6 bs=4096 count=4096 2>/dev/null | /system/bin/busybox-smp sha256sum' in command:return (STOCK_SHA+'  -'+chr(10)).encode()
+   raise AssertionError(command)
+  adb.shell.side_effect=shell;m=MagicMock();m.adb.return_value=adb
+  facts=probe(m,HOST);self.assertTrue(facts['stock_boot']);self.assertFalse(facts['root_ready']);self.assertEqual(facts['boot_sha256'],STOCK_SHA)
+  script=write_script(ROOT_SHA,STOCK_SHA,image_path='/data/local/tmp/boot-root.img');self.assertIn('sha256sum /data/local/tmp/boot-root.img',script);self.assertLess(script.index('sha256sum /data/local/tmp/boot-root.img'),script.index('dd if=/data/local/tmp/boot-root.img'));self.assertIn(STOCK_SHA,script);self.assertIn(ROOT_SHA,script);self.assertIn('sync',script)
+  adb.shell.side_effect=lambda c,**kw: b'other' if c=='getprop ro.board.platform' else shell(c,**kw)
+  with self.assertRaisesRegex(WizardError,'Станции 1'):probe(m,HOST)
+ def test_station1_root_boot_requires_confirmation_before_any_adb(self):
+  from android_root import install
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);m.app.coordinator.profiles[HOST]['experimental_adapter']='station1';m.sessions[HOST]={'facts':{'probe_id':'old'}}
+   with patch.object(m,'adb') as adb,self.assertRaisesRegex(WizardError,'Подтвердите'):install(m,HOST,'wrong',True)
+   adb.assert_not_called()
+ def test_station1_root_boot_rejects_unknown_stock_boot_before_upload(self):
+  from android_root import install,STOCK_SHA
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);m.app.coordinator.profiles[HOST]['experimental_adapter']='station1';m.sessions[HOST]={'facts':{'probe_id':'p'}}
+   facts={'probe_id':'p','stock_boot':False,'root_boot':False,'root_ready':False,'su_root':True}
+   with patch.object(m,'adb') as adb,patch('android_root.probe',return_value=facts),patch('android_root.image_file') as image,self.assertRaisesRegex(WizardError,'boot'):install(m,HOST,'p',True)
+   adb.assert_called_once();image.assert_not_called()
  def test_manual_dns_preparation_is_persisted_without_router_calls(self):
   from rooting import CATALOG
   with tempfile.TemporaryDirectory() as tmp:
@@ -142,7 +175,7 @@ class ManagerTests(unittest.TestCase):
    with patch('experimental.download_asset') as download,patch('rooting.extract_checked'),patch('experimental.sha',return_value=CATALOG['oauth_sha256']):m.prepare_server(HOST,'172.16.1.5',manual_dns=True)
    self.assertEqual(download.call_count,2);m.app.rooting.start.assert_called_once_with(HOST);m.app.router_dns.check.assert_not_called();m.app.router_dns.apply.assert_not_called()
    session=m.app.rooting.sessions[HOST];self.assertTrue(session['manual_dns']);self.assertNotIn('target_dhcp',session)
-   self.assertTrue(json.loads((Path(session['directory'])/'session.json').read_text())['manual_dns'])
+   self.assertTrue(json.loads((Path(session['directory'])/'session.json').read_text())['manual_dns']);self.assertTrue(m.public()['sessions'][HOST]['manual_dns'])
  def test_bad_pc_address_is_rejected_before_download_or_router(self):
   for address in [HOST,'172.16.1.99']:
    with self.subTest(address=address),tempfile.TemporaryDirectory() as tmp:

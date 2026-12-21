@@ -25,7 +25,7 @@ def unprotect(value):
 class Configuration:
     def __init__(self,private,path=None):
         self.root=Path(private);self.path=Path(path) if path else self.root/'config.json'
-        self.data={'schema':1,'adb':shutil.which('adb') or str(self.root/'tools/platform-tools/adb.exe'),'default_ssh':{'port':2222,'username':'root','key':'','known_hosts':''},'router':{'address':'','port':22,'lan_interface':'lan','login':'root','password_protected':'','known_hosts':'','key':''},'chatgpt':{'model':'gpt-6-luna','reasoning':'high'},'profiles':{},'phone_hotspot':{'ssid':'Alice-Test','password_protected':''}}
+        self.data={'schema':1,'adb':shutil.which('adb') or str(self.root/'tools/platform-tools/adb.exe'),'default_ssh':{'port':2222,'username':'root','key':'','known_hosts':''},'router':{'address':'','port':22,'lan_interface':'lan','login':'root','password_protected':'','known_hosts':'','key':''},'chatgpt':{'model':'gpt-6-luna','reasoning':'high'},'api_providers':{},'profiles':{},'phone_hotspot':{'ssid':'Alice-Test','password_protected':''}}
         if self.path.exists():self.merge(json.loads(self.path.read_text(encoding='utf-8-sig')))
         else:
             for filename in ['settings.json','profiles.json']:
@@ -38,7 +38,7 @@ class Configuration:
         self.data.clear();self.data.update(draft.data)
     def _merge(self,data):
         require(isinstance(data,dict),'Конфигурация должна быть JSON-объектом.')
-        for key in ['adb','default_ssh','router','chatgpt','profiles','bridge_build','phone_hotspot']:
+        for key in ['adb','default_ssh','router','chatgpt','api_providers','profiles','bridge_build','phone_hotspot']:
             if key not in data:continue
             if key=='adb':self.data[key]=str(data[key]);continue
             require(isinstance(data[key],dict),'Неверная секция конфигурации: '+key)
@@ -58,6 +58,16 @@ class Configuration:
                     validate_host(host);require(isinstance(p,dict),'Неверный профиль.');incoming[host]={k:v for k,v in p.items() if k in ['name','host','port','username','key','known_hosts','alias','device_id','model_id','wifi_mac','experimental_adapter','experimental_consent']};incoming[host]['host']=host
             if key=='bridge_build':
                 require(set(incoming)<=set(['go_path','module_cache']) and all(isinstance(v,str) for v in incoming.values()),'Неверные настройки сборки Bridge.')
+            if key=='api_providers':
+                require(set(incoming)<=set(['deepseek','gemini']),'Неизвестный API-помощник в сохранённых параметрах.')
+                for name,options in incoming.items():
+                    require(isinstance(options,dict) and set(options)<=set(['auth_mode','model','base_url','reasoning_effort','web_search']),'Неверные сохранённые параметры API-помощника.')
+                    require(options.get('auth_mode','api_key') in ['api_key','account'],'Неверный способ входа API-помощника.')
+                    if 'model' in options:require(isinstance(options['model'],str) and bool(re.fullmatch(r'[A-Za-z0-9_.:-]{1,100}',options['model'])),'Неверное имя модели API-помощника.')
+                    if 'base_url' in options:require(isinstance(options['base_url'],str) and len(options['base_url'])<=500 and (not options['base_url'] or options['base_url'].startswith('https://') or options['base_url'].startswith(('http://127.0.0.1','http://localhost'))),'Неверный адрес посредника в сохранённых параметрах.')
+                    if 'reasoning_effort' in options:require(options['reasoning_effort'] in ['','none','low','medium','high','xhigh'],'Неверный уровень рассуждений в сохранённых параметрах.')
+                    if 'web_search' in options:require(isinstance(options['web_search'],bool),'Неверное значение поиска.')
+                    if name=='gemini':require(not options.get('base_url') and not options.get('reasoning_effort') and not options.get('web_search'),'Эти параметры поддерживаются только для DeepSeek.')
             self.data.setdefault(key,{}).update(incoming)
         router=self.data['router']
         if router.get('address'):validate_host(router['address'],'роутера')

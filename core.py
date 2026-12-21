@@ -140,7 +140,10 @@ class Device:
         sock=socket.create_connection(target,timeout=7)
         alias=p.get('alias') or f"[{p['host']}]:{p.get('port',2222)}"
         try:self.client.connect(alias,port=22,username=p.get('username','root'),key_filename=key,sock=sock,timeout=8,banner_timeout=8,auth_timeout=8,allow_agent=True,look_for_keys=False)
-        except Exception:sock.close();self.client.close();raise WizardError('SSH не подключён: проверьте ключ, доверенный HostKeyAlias и доступность устройства.')
+        except Exception as error:
+            sock.close();self.client.close()
+            reason='ключ не совпал или не найден в known_hosts' if isinstance(error,paramiko.BadHostKeyException) or 'not found in known_hosts' in str(error) or 'host key' in str(error).lower() else 'ключ не принят станцией' if isinstance(error,paramiko.AuthenticationException) else 'нет соединения с устройством'
+            raise WizardError('SSH не подключён ('+reason+'): проверьте ключ, доверенный HostKeyAlias и доступность устройства.') from error
         if p.get('device_id'):
             try:
                 cmd=self.run('cat /proc/cmdline').decode()
@@ -312,6 +315,28 @@ class Coordinator:
     def persist_profiles(self):
         if self.configuration:self.configuration.data['profiles']=self.profiles;self.configuration.write()
         else:save(self.root/'profiles.json',self.profiles)
+    def adopt_profile(self,host,device_id='',mac=''):
+        """Move a known station's connection settings to its new address after a subnet change."""
+        matches=[h for h,p in list(self.profiles.items()) if h!=host and ((device_id and p.get('device_id')==device_id) or (mac and p.get('wifi_mac')==mac))]
+        if not matches:return False
+        target=dict(self.profiles.get(host,{}))
+        if not target:target={'host':host,'name':host,'device_id':'','port':2222,'username':'root','key':'','known_hosts':'','alias':''}
+        for old in matches:
+            source=self.profiles[old]
+            for key in ['device_id','model_id','wifi_mac','experimental_adapter','experimental_consent']:
+                if not target.get(key) and source.get(key):target[key]=source[key]
+            if source.get('name') and target.get('name') in ('',host):target['name']=source['name']
+            if source.get('alias') and not target.get('alias'):
+                for key in ['alias','key','known_hosts','port','username']:target[key]=source.get(key,target.get(key,''))
+        for old in matches:
+            self.profiles.pop(old,None);self.devices.pop(old,None)
+        target['host']=host;self.profiles[host]=target
+        for job in self.jobs.values():
+            if job.get('host') in matches:
+                job['host']=host
+                path=self.root/'jobs'/job['id']/'job.json'
+                if path.exists():save(path,job)
+        self.persist_profiles();return True
     def inspect(self,host):
         require(host in self.profiles,'Сначала сохраните параметры подключения.')
         with Device(self.profiles[host]) as d:
@@ -540,6 +565,8 @@ apply_packed_ota {remote}/update.swu /bkupgrade/ota
         return start(self,job_id,confirmation,park_bridge=park_bridge)
     def resume(self,job_id):
         job=self.jobs[job_id];require(job['phase'] in ['installing','waiting','recovering','verify_failed','interrupted','error'],'Это задание не ожидает восстановления.')
+        if job['phase']=='verify_failed' and job.get('recovery_stage'):
+            self.finish_verification(job);return
         if job.get('method')=='native-ota':
             from native_ota import monitor
             return monitor(self,job_id)
@@ -610,7 +637,10 @@ echo RECOVERY_WRITTEN
         adb.shell('sync; reboot',timeout=15)
         self.record(job,'recovering','Контрольная перезагрузка после восстановления')
         time.sleep(15)
-        boot_ready=False
+        self.finish_verification(job)
+    def finish_verification(self,job):
+        """Confirm the restored system and Bridge; a failed assistant answer is a warning, not lost recovery."""
+        folder=self.jobdir(job);bridge_present=job.get('bridge_present',True);boot_ready=False
         for _ in range(30):
             try:
                 with Device(self.profiles[job['host']]) as d:
@@ -627,37 +657,50 @@ echo RECOVERY_WRITTEN
                     self.devices[job['host']]=info
                     boot_ready=True;break
             except (OSError,paramiko.SSHException,WizardError):time.sleep(3)
-        if boot_ready:
+        if not boot_ready:
+            self.record(job,'verify_failed','Восстановление записано, но контрольные проверки не прошли. Продолжите это задание; не прошивайте повторно.')
+            raise WizardError('Не все проверки завершены успешно. Сохранены резервные копии и состояние задания.')
+        checks=[];failures=[]
+        if bridge_present:
             try:
                 with Device(self.profiles[job['host']]) as d:
-                    job['checks']=self.verify_services(d,job['verify_providers']) if 'verify_providers' in job and bridge_present else self.verify_services(d) if bridge_present else []
+                    checks,failures=self.verify_providers(d,job.get('verify_providers') if 'verify_providers' in job else None)
             except Exception:
-                self.record(job,'verify_failed','SSH и Bridge работают; не подтверждены ответы всех помощников. Повторная установка не нужна.')
-                raise WizardError('Не подтверждены ответы всех помощников. Проверьте авторизацию и сеть; прошивка повторно не запускается.')
-            if job.get('bridge_parking',{}).get('state')=='returned':job['bridge_parking']['state']='restored'
+                self.record(job,'verify_failed','SSH и Bridge работают; не удалось выполнить контрольные запросы к помощникам. Повторная установка не нужна.')
+                raise WizardError('Не удалось выполнить контрольные запросы к помощникам. Проверьте авторизацию и сеть; прошивка повторно не запускается.')
+        job['checks']=checks;job['checks_failed']=failures
+        if job.get('bridge_parking',{}).get('state')=='returned':job['bridge_parking']['state']='restored'
+        if failures:
+            self.record(job,'complete','Прошивка установлена, SSH, Bridge и программы восстановлены. Не подтверждены контрольные ответы: '+', '.join(f['provider'] for f in failures)+'. Проверьте вход, подписку и голос отдельно.')
+        else:
             self.record(job,'complete','Прошивка установлена, SSH и установленные модификации восстановлены. OTA выключено. Голос проверьте отдельно.')
-            return
-        self.record(job,'verify_failed','Восстановление записано, но контрольные проверки не прошли. Продолжите это задание; не прошивайте повторно.')
-        raise WizardError('Не все проверки завершены успешно. Сохранены резервные копии и состояние задания.')
-    def verify_services(self,d,providers=None):
-        transport=d.client.get_transport();results=[]
+        return job
+    def verify_providers(self,d,providers=None):
+        transport=d.client.get_transport();results=[];failures=[];crlf=bytes([13,10])
         for provider,text,want in [('chatgpt','спроси у чата, сколько будет два плюс два? Ответь числом.','4'),('expert','спроси у эксперта, сколько будет два умножить на одиннадцать? Ответь числом.','22'),('yandex','сколько будет три плюс четыре','7'),('deepseek','спроси у дипсика, сколько будет два плюс два? Ответь числом.','4'),('gemini','спроси у гемини, сколько будет два плюс два? Ответь числом.','4')]:
             if provider in ['deepseek','gemini'] and providers is None:continue
             if providers is not None and provider not in providers:continue
-            channel=transport.open_channel('direct-tcpip',('127.0.0.1',2704),('127.0.0.1',0),timeout=10)
-            payload=json.dumps({'text':text},ensure_ascii=False).encode();request=b'POST /diagnostics/api/query HTTP/1.1\r\nHost: 127.0.0.1:2704\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: '+str(len(payload)).encode()+b'\r\n\r\n'+payload
             try:
-                channel.settimeout(100);channel.sendall(request);raw=b''
-                while chunk:=channel.recv(65536):raw+=chunk;require(len(raw)<1024*1024,'Слишком большой ответ диагностики.')
-            finally:channel.close()
-            import http.client
-            # Parse HTTP framing, including chunked encoding, using the standard parser.
-            import io
-            class ResponseSocket:
-                def makefile(self,*args,**kwargs):return io.BytesIO(raw)
-            response=http.client.HTTPResponse(ResponseSocket());response.begin();require(response.status==200,'Диагностика Bridge вернула ошибку.')
-            r=json.loads(response.read());answer=str(r.get('answer',''));normalized=re.sub(r'[^а-яa-z0-9]','',answer.lower().replace('ё','е'))
-            accepted={'4':{'4','четыре'},'22':{'22','двадцатьдва'},'7':{'7','семь'}}[want]
-            require(r.get('route')==('yandex' if provider=='yandex' else 'llm') and normalized in accepted,'Не подтверждён контрольный ответ '+provider)
-            results.append({'provider':provider,'answer':answer,'route':r['route']})
+                channel=transport.open_channel('direct-tcpip',('127.0.0.1',2704),('127.0.0.1',0),timeout=10)
+                payload=json.dumps({'text':text},ensure_ascii=False).encode()
+                request=b'POST /diagnostics/api/query HTTP/1.1'+crlf+b'Host: 127.0.0.1:2704'+crlf+b'Content-Type: application/json'+crlf+b'Connection: close'+crlf+b'Content-Length: '+str(len(payload)).encode()+crlf+crlf+payload
+                try:
+                    channel.settimeout(100);channel.sendall(request);raw=b''
+                    while chunk:=channel.recv(65536):raw+=chunk;require(len(raw)<1024*1024,'Слишком большой ответ диагностики.')
+                finally:channel.close()
+                import http.client,io
+                # Parse HTTP framing, including chunked encoding, using the standard parser.
+                class ResponseSocket:
+                    def makefile(self,*args,**kwargs):return io.BytesIO(raw)
+                response=http.client.HTTPResponse(ResponseSocket());response.begin();require(response.status==200,'Диагностика Bridge вернула ошибку.')
+                r=json.loads(response.read());answer=str(r.get('answer',''));normalized=re.sub(r'[^а-яa-z0-9]','',answer.lower().replace('ё','е'))
+                accepted={'4':{'4','четыре'},'22':{'22','двадцатьдва'},'7':{'7','семь'}}[want]
+                require(r.get('route')==('yandex' if provider=='yandex' else 'llm') and normalized in accepted,'Не подтверждён контрольный ответ '+provider)
+                results.append({'provider':provider,'answer':answer,'route':r['route']})
+            except Exception as error:
+                failures.append({'provider':provider,'error':str(error)[:240]})
+        return results,failures
+    def verify_services(self,d,providers=None):
+        results,failures=self.verify_providers(d,providers)
+        if failures:raise WizardError('Не подтверждён контрольный ответ '+failures[0]['provider'])
         return results
