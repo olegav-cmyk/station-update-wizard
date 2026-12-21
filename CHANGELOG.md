@@ -349,3 +349,17 @@
 - Обновлены `README.md`, публичная страница `docs/index.html` и скриншоты интерфейса
   0.9.5. Функциональный код и версии Bridge не менялись.
 - 572 Python-теста и 321 проверка интерфейса (код 0.9.4/0.9.5 не менялся).
+
+## 0.9.6 — 21 декабря 2026
+
+- Из репозитория и комплекта удалены 12 устаревших файлов-заглушек инструкций
+  (`GUIDED_SETUP.md`, `NEW_ASSISTANTS.md`, `NEW_MODELS_TESTING.md`,
+  `MODEL_COMPATIBILITY.md`, `SMARTPHONE_HOTSPOT.md`, `EXPERT_CHATS.md`,
+  `CHATGPT_CHATS.md`, `ACOUSTIC_SETUP.md`, `OPENWRT_DNS.md`,
+  `ROOT_TROUBLESHOOTING.md`, `XIAOMI_ROUTER.md`, `ZTE_ROUTER.md`).
+- Единственная инструкция — `COMMUNITY_GUIDE.md`; ссылки в README, публичной
+  странице и служебных файлах переведены на неё. `PUBLIC_FILES.json` и
+  `SHA256SUMS.txt` очищены от удалённых файлов.
+- Функциональный код и версии Bridge не менялись; исправлена только ссылка в
+  описании `zte_legacy.py`.
+- 572 Python-теста и 321 проверка интерфейса (код 0.9.4–0.9.6 не менялся).
