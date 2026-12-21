@@ -1,4 +1,4 @@
-"""F680 V6 GCH web forms. Protocol references are listed in ZTE_ROUTER.md."""
+"""F680 V6 GCH web forms. Protocol references are listed in COMMUNITY_GUIDE.md."""
 import hashlib,html,ipaddress,json,re,secrets,urllib.parse,urllib.request
 from html.parser import HTMLParser
 from core import WizardError,require,validate_host

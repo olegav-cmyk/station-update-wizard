@@ -37,7 +37,7 @@
 
 - Алгоритмы новых моделей исследованы по yandex-station-extended, ревизия
   9212b669a56feb98a0f73022b151fe442db46089, Марк Писаренко (hackalice), CC BY 4.0.
-  https://github.com/Marker284/yandex-station-extended ; в NEW_MODELS_TESTING.md
+  https://github.com/Marker284/yandex-station-extended ; в COMMUNITY_GUIDE.md
   приведены сокращённые адаптированные описания. Автоматика Python написана заново.
 - Публичный корень AAA Certificate Services взят из закреплённого lite-kit,
   certs/root-aaa.pem. SHA-256 DER: d7a7a0fb5d7e2731d771e9484ebcdef71d5f0c3e0a2948782bc83ee0ea699ef4.
