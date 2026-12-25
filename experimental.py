@@ -7,6 +7,9 @@ from core import ADB,Device,Q,WizardError,require,save,sha,disable_launch
 from model_adapters import MODELS,catalog,collect,summarize
 from root_diagnostics import download_asset,network_failure
 
+def ota_disabled(raw):
+ return raw==b'#!/bin/sh\nexit 1\n' or (raw.startswith(b'#!/bin/sh\n') and b'disabled by yandex-noupdate.sh' in raw and raw.rstrip().endswith(b'exit 0'))
+
 class ExperimentalModels:
  def __init__(self,app):
   self.app=app;self.path=app.private/'experimental-models.PRIVATE.json';self.sessions=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
@@ -101,7 +104,7 @@ class ExperimentalModels:
    data=a.shell('if test -f '+path+'; then cat '+path+'; fi');originals[name]=data;(folder/(name+'.original.PRIVATE')).write_bytes(data)
   require(originals['launch'] and originals['ota-key'] and originals['ota-script'],'Не подтверждён штатный механизм OTA. Изменения не выполнялись.')
   require(not originals['ssh-init'] or hashlib.sha256(originals['ssh-init']).hexdigest()==sha(ASSETS/'S99zdropbear.fixed'),'Обнаружен другой SSH-hook. Используйте существующий SSH или разберите автозапуск вручную.')
-  require(b'apply_packed_ota' in originals['ota-script'] or b'swupdate' in originals['ota-script'] or originals['ota-script']==b'#!/bin/sh\nexit 1\n','Неизвестный OTA-applier. SSH/OTA не изменялись.')
+  require(b'apply_packed_ota' in originals['ota-script'] or b'swupdate' in originals['ota-script'] or ota_disabled(originals['ota-script']),'Неизвестный OTA-applier. SSH/OTA не изменялись.')
   launch=disable_launch(originals['launch']);blocked=RSA.generate(2048).public_key().export_key()
   config=self.app.configuration.data['default_ssh'];key=Path(os.path.expandvars(os.path.expanduser(config.get('key') or str(self.app.private/'station-client-key'))))
   if not key.is_file():

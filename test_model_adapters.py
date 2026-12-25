@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock,patch
 from core import WizardError,Coordinator,MODELS as STABLE
 from model_adapters import MODELS,detect,summarize,root_mount,marker_paths,application_identity,catalog
-from experimental import ExperimentalModels
+from experimental import ExperimentalModels,ota_disabled
 from retail_ca import append_aaa,certificates,system_mtd,AAA_PATH
 from root_server import request_policy
 
@@ -238,6 +238,20 @@ class ManagerTests(unittest.TestCase):
    with patch.object(m,'confirmed',return_value=(p,facts)),patch.object(m,'adb',return_value=a),patch('experimental.paramiko.PKey.from_path',return_value=k),self.assertRaisesRegex(WizardError,'ABI'):m.install_ssh(HOST,facts['probe_id'],True)
    self.assertFalse(any('/setup.sh' in c.args[0] for c in a.shell.call_args_list));self.assertFalse(any('reboot' in c.args[0] for c in a.shell.call_args_list))
    folder=next((Path(tmp)/'experimental-backups').iterdir());self.assertTrue((folder/'launch.original.PRIVATE').is_file())
+ def test_existing_yandex_noupdate_stub_is_accepted_for_midi_ssh(self):
+  stub=b'#!/bin/sh\n# disabled by yandex-noupdate.sh\nlogger -t noupdate "OTA apply blocked" 2>/dev/null\nexit 0\n'
+  self.assertTrue(ota_disabled(stub));self.assertFalse(ota_disabled(b'#!/bin/sh\nlogger x\nexit 0\n'));self.assertFalse(ota_disabled(b''))
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);facts=summarize(raw(),'cucumber',ID);p=m.app.coordinator.profiles[HOST];m.app.configuration=SimpleNamespace(data={'default_ssh':{'key':str(Path(tmp)/'key')}});Path(tmp,'key').write_text('fixture')
+   originals={'launch.json':b'{"nodes":[{"tasks":[{"arg":["--platformd"]}]}]}','ota_script.pub':b'public','device_ota_update.sh':stub}
+   a=MagicMock()
+   def shell(command,**kw):
+    for name,data in originals.items():
+     if command=='if test -f /system/vendor/quasar/'+name+'; then cat /system/vendor/quasar/'+name+'; fi':return data
+    return b''
+   a.shell.side_effect=shell;k=MagicMock();k.get_name.return_value='ssh-rsa';k.get_base64.return_value='fixture'
+   with patch.object(m,'confirmed',return_value=(p,facts)),patch.object(m,'adb',return_value=a),patch('experimental.paramiko.PKey.from_path',return_value=k),self.assertRaisesRegex(WizardError,'ABI') as raised:m.install_ssh(HOST,facts['probe_id'],True)
+   self.assertNotIn('OTA-applier',str(raised.exception));folder=next((Path(tmp)/'experimental-backups').iterdir());self.assertTrue((folder/'ota-script.original.PRIVATE').is_file())
 
 class ARMv7PackageTests(unittest.TestCase):
  def test_package_and_compiled_fixtures_are_bound_to_correct_abi(self):

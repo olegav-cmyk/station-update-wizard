@@ -24,7 +24,7 @@
   },
   "upstream_commit": "8bec6a441b264c4638c704ced94b0f78856b221d",
   "install_archive_sha256": "9538a0ecf370fc0d12712570a9b34d0a2798f87fe573853e736589ced864f23d",
-  "integration": "Station Wizard 0.9.6; persistent ChatGPT station chat; persistent DeepSeek station chat, reasoning effort and web search (relay web_search + official deepseek_web_search); Expert/Act chats; DeepSeek (official API, account, OpenAI-compatible relay base_url, voice trigger «спроси у китайца») and Gemini",
+  "integration": "Station Wizard 0.9.7; persistent ChatGPT station chat; persistent DeepSeek station chat, reasoning effort and web search (relay web_search + official deepseek_web_search); Expert/Act chats; DeepSeek (official API, account, OpenAI-compatible relay base_url, voice trigger «спроси у китайца») and Gemini",
   "act_support_revision": 1,
   "corresponding_source_sha256": "6bee2a7b9fabee7080a7abeea77bee6ee56a50ac76e43a424a50c9c443996fbf",
   "automatic_bridge_retirement": true,
