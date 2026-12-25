@@ -143,7 +143,7 @@ cp {stage}/S99zdropbear.fixed /etc/init.d/S99zdropbear; chmod 755 /etc/init.d/S9
 cp {stage}/launch.json {Q}/launch.json
 cp {stage}/ota_script.pub {Q}/ota_script.pub
 cp {stage}/device_ota_update.sh {Q}/device_ota_update.sh; chmod 755 {Q}/device_ota_update.sh
-sync; mount -o remount,ro /
+sync; mount -o remount,ro / || true
 /etc/init.d/S99zdropbear start
 echo EXPERIMENTAL_SSH_WRITTEN
 '''

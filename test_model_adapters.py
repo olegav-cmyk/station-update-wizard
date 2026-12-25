@@ -246,12 +246,13 @@ class ManagerTests(unittest.TestCase):
    originals={'launch.json':b'{"nodes":[{"tasks":[{"arg":["--platformd"]}]}]}','ota_script.pub':b'public','device_ota_update.sh':stub}
    a=MagicMock()
    def shell(command,**kw):
+    if 'ABI_OK' in command:return b'ABI_OK'
     for name,data in originals.items():
      if command=='if test -f /system/vendor/quasar/'+name+'; then cat /system/vendor/quasar/'+name+'; fi':return data
     return b''
    a.shell.side_effect=shell;k=MagicMock();k.get_name.return_value='ssh-rsa';k.get_base64.return_value='fixture'
-   with patch.object(m,'confirmed',return_value=(p,facts)),patch.object(m,'adb',return_value=a),patch('experimental.paramiko.PKey.from_path',return_value=k),self.assertRaisesRegex(WizardError,'ABI') as raised:m.install_ssh(HOST,facts['probe_id'],True)
-   self.assertNotIn('OTA-applier',str(raised.exception));folder=next((Path(tmp)/'experimental-backups').iterdir());self.assertTrue((folder/'ota-script.original.PRIVATE').is_file())
+   with patch.object(m,'confirmed',return_value=(p,facts)),patch.object(m,'adb',return_value=a),patch('experimental.paramiko.PKey.from_path',return_value=k),self.assertRaisesRegex(WizardError,'требуют проверки') as raised:m.install_ssh(HOST,facts['probe_id'],True)
+   self.assertNotIn('OTA-applier',str(raised.exception));folder=next((Path(tmp)/'experimental-backups').iterdir());self.assertIn(b'sync; mount -o remount,ro / || true',(folder/'setup.sh').read_bytes())
 
 class ARMv7PackageTests(unittest.TestCase):
  def test_package_and_compiled_fixtures_are_bound_to_correct_abi(self):
