@@ -2,6 +2,8 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+build/
+dist/
 /config.json
 /settings.json
 /profiles.json
@@ -16,6 +18,7 @@ venv/
 /tools/*
 !/tools/package_release.py
 !/tools/build_armv7.py
+!/tools/build_exe.py
 *.PRIVATE.*
 *.private.*
 *.log

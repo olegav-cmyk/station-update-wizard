@@ -167,11 +167,15 @@ class HttpTests(unittest.TestCase):
     def setUp(self):
         from server import handler
         class App:
-            token='test-secret-token'
+            token='test-secret-token';session_token='test-session-token'
+            def __init__(self):self.codes=set()
+            def issue_login(self):self.codes.add('fixture-login-code');return 'fixture-login-code'
+            def login_url(self,port):return 'http://127.0.0.1:'+str(port)+'/login/'+self.issue_login()
+            def consume_login(self,code):return code in self.codes and not self.codes.discard(code)
             def state(self):return {'devices':[]}
-        self.server=http.server.ThreadingHTTPServer(('127.0.0.1',0),handler(App()));threading.Thread(target=self.server.serve_forever,daemon=True).start();self.base=f'http://127.0.0.1:{self.server.server_port}'
+        self.app=App();self.app.codes.add('fixture-login-code');self.server=http.server.ThreadingHTTPServer(('127.0.0.1',0),handler(self.app));threading.Thread(target=self.server.serve_forever,daemon=True).start();self.base=f'http://127.0.0.1:{self.server.server_port}'
     def tearDown(self):self.server.shutdown();self.server.server_close()
-    def test_state_requires_token(self):
+    def test_state_requires_token_or_session(self):
         with self.assertRaises(urllib.error.HTTPError) as ctx:urllib.request.urlopen(self.base+'/api/state')
         self.assertEqual(ctx.exception.code,403)
     def test_cross_origin_rejected_even_with_token(self):
@@ -180,6 +184,26 @@ class HttpTests(unittest.TestCase):
     def test_authenticated_state(self):
         r=urllib.request.Request(self.base+'/api/state',headers={'X-Wizard-Token':'test-secret-token'})
         with urllib.request.urlopen(r) as response:self.assertEqual(json.load(response),{'devices':[]})
+    def login(self):
+        import http.client
+        conn=http.client.HTTPConnection('127.0.0.1',self.server.server_port,timeout=3);conn.request('GET','/login/fixture-login-code');response=conn.getresponse();body=response.read();headers=dict(response.getheaders());conn.close();return response.status,headers,body
+    def test_login_code_sets_http_only_cookie_and_redirects_without_token(self):
+        status,headers,body=self.login();self.assertEqual(status,303);self.assertEqual(headers['Location'],'/')
+        cookie=headers['Set-Cookie'];self.assertIn('wizard_session=test-session-token',cookie);self.assertIn('HttpOnly',cookie);self.assertIn('SameSite=Strict',cookie)
+        self.assertNotIn('test-secret-token',headers['Location']+body.decode())
+        status2,_,_=self.login();self.assertEqual(status2,403)
+    def test_root_requires_cookie_and_contains_no_token(self):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:urllib.request.urlopen(self.base+'/')
+        self.assertEqual(ctx.exception.code,403)
+        self.login()
+        r=urllib.request.Request(self.base+'/',headers={'Cookie':'wizard_session=test-session-token'})
+        with urllib.request.urlopen(r) as response:html=response.read().decode()
+        self.assertIn('window.WIZARD_VERSION',html);self.assertNotIn('WIZARD_TOKEN',html);self.assertNotIn('test-secret-token',html);self.assertNotIn('test-session-token',html)
+    def test_cookie_authenticates_state_and_rejects_other_cookie(self):
+        r=urllib.request.Request(self.base+'/api/state',headers={'Cookie':'wizard_session=test-session-token'})
+        with urllib.request.urlopen(r) as response:self.assertEqual(json.load(response),{'devices':[]})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:urllib.request.urlopen(urllib.request.Request(self.base+'/api/state',headers={'Cookie':'wizard_session=wrong'}))
+        self.assertEqual(ctx.exception.code,403)
 
 class RecoveryTests(unittest.TestCase):
     def test_parked_binary_returns_before_control_reboot_and_finishes_after_checks(self):

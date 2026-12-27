@@ -50,23 +50,25 @@ def main():
     instance=private/'instance.json'
     if instance.exists():
         try:
-            url=json.loads(instance.read_text(encoding='utf-8'))['url'];parsed=urllib.parse.urlsplit(url)
-            if parsed.scheme=='http' and parsed.hostname=='127.0.0.1':
-                with urllib.request.urlopen(url,timeout=2) as response:html=response.read(65536).decode()
-                if 'Мастер обновления' in html or 'content="Station Wizard"' in html:
-                    token=urllib.parse.parse_qs(parsed.query).get('token',[''])[0]
-                    request=urllib.request.Request('http://'+parsed.netloc+'/api/state',headers={'X-Wizard-Token':token})
-                    try:
-                        with urllib.request.urlopen(request,timeout=3) as response:state=json.load(response)
-                    except Exception:state={}
-                    version=json.loads((package/'manifest.json').read_text(encoding='utf-8')).get('version')
-                    if state.get('version')!=version:
-                        from lifecycle import restart_existing,RestartError
-                        print('Обнаружен прежний сервер. Проверяю отсутствие операций и перезапускаю…',flush=True)
-                        try:restart_existing(json.loads(instance.read_text(encoding='utf-8')),package)
-                        except Exception as error:
-                            print(str(error),flush=True);raise SystemExit(2)
-                    else:print('Найден работающий экземпляр мастера.',flush=True);open_interface(url);return
+            data=json.loads(instance.read_text(encoding='utf-8'))
+            from lifecycle import endpoint
+            url,token=endpoint(data);base='http://'+url.netloc
+            request=urllib.request.Request(base+'/api/state',headers={'X-Wizard-Token':token})
+            try:
+                with urllib.request.urlopen(request,timeout=3) as response:state=json.load(response)
+            except Exception:state={}
+            if state.get('version'):
+                version=json.loads((package/'manifest.json').read_text(encoding='utf-8')).get('version')
+                if state.get('version')!=version:
+                    from lifecycle import restart_existing,RestartError
+                    print('Обнаружен прежний сервер. Проверяю отсутствие операций и перезапускаю…',flush=True)
+                    try:restart_existing(data,package)
+                    except Exception as error:
+                        print(str(error),flush=True);raise SystemExit(2)
+                else:
+                    request=urllib.request.Request(base+'/api/login-url',headers={'X-Wizard-Token':token})
+                    with urllib.request.urlopen(request,timeout=3) as response:login=json.load(response)['url']
+                    print('Найден работающий экземпляр мастера.',flush=True);open_interface(login);return
         except Exception:pass
     python=ensure_environment(private)
     print('Проверяю зависимости…',flush=True)

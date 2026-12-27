@@ -3,7 +3,7 @@ import array,concurrent.futures,hashlib,importlib.util,ipaddress,json,math,os,re
 from pathlib import Path
 from core import Device,WizardError,require,save,validate_host,discover_mdns
 
-PACKAGE=Path(__file__).resolve().parent
+from paths import PACKAGE
 spec=importlib.util.spec_from_file_location('sound_protocol',PACKAGE/'vendor/wifi/sound_protocol.py');codec=importlib.util.module_from_spec(spec);spec.loader.exec_module(codec)
 
 def mac(value):

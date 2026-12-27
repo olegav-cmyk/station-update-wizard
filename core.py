@@ -7,7 +7,7 @@ from Crypto.PublicKey import RSA
 from Crypto.Hash import SHA256
 from Crypto.Signature import pss
 
-PACKAGE=Path(__file__).resolve().parent
+from paths import PACKAGE
 Q='/system/vendor/quasar'
 MODELS={'yandexmini_2':{'name':'Станция Мини 2','compatible':'yandex,mini','max_size':150*1024*1024},'yandexmidi':{'name':'Станция 2','compatible':'yandex,station-midi','max_size':200*1024*1024}}
 UPLOAD_CHUNK=2*1024*1024

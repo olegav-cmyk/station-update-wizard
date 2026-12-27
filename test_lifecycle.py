@@ -41,14 +41,17 @@ class RestartTests(unittest.TestCase):
         self.assertFalse(lifecycle.shutdown_status({'busy':False,'jobs':[failed,{**completed,'device_id':'OTHER'}]})['allowed'])
         self.assertFalse(lifecycle.shutdown_status({'busy':False,'jobs':[failed,{**completed,'created':50}]})['allowed'])
     def test_shutdown_exits_process_releases_port_and_removes_own_instance(self):
-        script="""import sys,threading
+        script="""import sys,threading,time
 from pathlib import Path
 from types import SimpleNamespace
 import server
 class Fixture:
     def __init__(self,private,config):
         self.private=private;self.private.mkdir(parents=True,exist_ok=True)
-        self.token='fixture';self.mutex=threading.RLock();self.coordinator=SimpleNamespace(jobs={});self.providers=SimpleNamespace(sessions={},browser=None)
+        self.token='fixture';self.session_token='fixture-session';self.login_codes={};self.mutex=threading.RLock();self.coordinator=SimpleNamespace(jobs={});self.providers=SimpleNamespace(sessions={},browser=None)
+    def issue_login(self):self.login_codes['fixture-code']=time.time()+300;return 'fixture-code'
+    def login_url(self,port):return 'http://127.0.0.1:'+str(port)+'/login/'+self.issue_login()
+    def consume_login(self,code):return bool(self.login_codes.pop(code,0)>time.time())
     def state(self):return {'busy':False,'operation':''}
     def start(self,body):pass
 server.Application=Fixture
@@ -69,6 +72,9 @@ server.main()
                 with self.assertRaises(OSError):socket.create_connection(('127.0.0.1',url.port),timeout=.2)
             finally:
                 if process.poll() is None:process.terminate();process.communicate(timeout=5)
+    def test_clean_instance_url_carries_token_separately(self):
+        url,token=lifecycle.endpoint({'url':'http://127.0.0.1:18976/','token':'fixture-local-token'})
+        self.assertEqual((url.geturl(),token),('http://127.0.0.1:18976/','fixture-local-token'))
     def test_unknown_remote_endpoint_rejected(self):
         for url in ['https://127.0.0.1:18976/?token=fixture','http://192.168.1.20:18976/?token=fixture','http://user@127.0.0.1:18976/?token=fixture','http://127.0.0.1:18976/?token=a&token=b']:
             with self.assertRaises(lifecycle.RestartError):lifecycle.endpoint({'url':url})

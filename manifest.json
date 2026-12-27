@@ -1,13 +1,13 @@
 {
-  "version": "0.9.8",
-  "date": "2026-12-25",
+  "version": "0.9.9",
+  "date": "2026-12-27",
   "platforms": [
     "yandexmini_2",
     "yandexmidi"
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 573,
+  "tests_passed": 577,
   "ui_status_regression_checks": 321,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,

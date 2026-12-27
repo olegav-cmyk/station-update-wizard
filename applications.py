@@ -5,7 +5,8 @@ from core import Device,Q,WizardError,require,save,sha,free_bytes
 from model_adapters import application_identity,readonly_root
 from bridge_staging import cleanup_stage,cleanup_installers
 
-PACKAGE=Path(__file__).resolve().parent;EXPERT=PACKAGE/'vendor/expert'
+from paths import PACKAGE
+EXPERT=PACKAGE/'vendor/expert'
 spec=importlib.util.spec_from_file_location('bundled_expert',EXPERT/'wizard_core.py');expert=importlib.util.module_from_spec(spec);spec.loader.exec_module(expert)
 
 def package_for(app,host):

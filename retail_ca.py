@@ -5,7 +5,8 @@ from core import require,save,WizardError
 from model_adapters import marker_paths
 
 AAA_FINGERPRINT='d7a7a0fb5d7e2731d771e9484ebcdef71d5f0c3e0a2948782bc83ee0ea699ef4'
-AAA_PATH=Path(__file__).parent/'vendor/root/aaa-certificate-services.pem'
+from paths import PACKAGE
+AAA_PATH=PACKAGE/'vendor/root/aaa-certificate-services.pem'
 
 def certificates(data):
  blocks=re.findall(br'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----',data,re.S)

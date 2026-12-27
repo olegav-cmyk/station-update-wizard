@@ -3,7 +3,8 @@ import base64,hashlib,ipaddress,json,re,shlex,shutil,tarfile,time,uuid,zlib
 from pathlib import Path
 from core import Device,Q,WizardError,require,save,sha,free_bytes,canonical_paths
 
-PACKAGE=Path(__file__).resolve().parent;VENDOR=PACKAGE/'vendor/amnezia';DIR='/data/opt/amneziawg';INIT='/etc/init.d/S95amneziawg-chatgpt';BRIDGE='/data/opt/quasar-bridge'
+from paths import PACKAGE
+VENDOR=PACKAGE/'vendor/amnezia';DIR='/data/opt/amneziawg';INIT='/etc/init.d/S95amneziawg-chatgpt';BRIDGE='/data/opt/quasar-bridge'
 UAPI={'private_key','public_key','preshared_key','endpoint','listen_port','fwmark','replace_peers','replace_allowed_ips','allowed_ip','persistent_keepalive_interval','jc','jmin','jmax','s1','s2','s3','s4','h1','h2','h3','h4','i1','i2','i3','i4','i5','header_protection_key','rekey_after_time','rekey_timeout','reject_after_time','keepalive_timeout','max_handshake_attempts','content_padding_addition'}
 
 def key_hex(value):

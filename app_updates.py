@@ -3,7 +3,7 @@ import hashlib,json,re,shlex,time,uuid
 from pathlib import Path
 from core import ADB,Device,Q,WizardError,require,sha,save,free_bytes,unused_binary_check
 
-PACKAGE=Path(__file__).resolve().parent
+from paths import PACKAGE
 NAMES={'bridge':'Quasar Bridge','chatgpt':'ChatGPT','expert':'Алиса-Эксперт','ssh':'SSH (Dropbear)','amnezia':'AmneziaWG','deepseek':'DeepSeek','gemini':'Google Gemini'}
 
 def support_package(application):

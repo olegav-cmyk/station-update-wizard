@@ -2,7 +2,7 @@ import argparse,copy,http.server,ipaddress,json,os,secrets,shutil,socket,subproc
 from pathlib import Path
 from core import Coordinator,WizardError,require,save,discover_mdns,scan_subnet,validate_host
 
-PACKAGE=Path(__file__).resolve().parent
+from paths import PACKAGE
 VERSION=json.loads((PACKAGE/'manifest.json').read_text(encoding='utf-8'))['version']
 def secure_directory(path):
     path.mkdir(parents=True,exist_ok=True)
@@ -43,7 +43,7 @@ class Application:
         from experimental import ExperimentalModels
         from phone_manager import PhoneManager
         self.private=Path(private);secure_directory(self.private);self.configuration=Configuration(self.private,configuration_path);self.settings=self.configuration.data
-        self.token=secrets.token_urlsafe(32);self.mutex=threading.RLock();self.busy=False;self.operation='';self.error='';self.progress={};self.discovered={};self.notice='Найдите станции — проверки выполнятся автоматически';self.networks=subnets()
+        self.token=secrets.token_urlsafe(32);self.session_token=secrets.token_urlsafe(32);self.login_codes={};self.mutex=threading.RLock();self.busy=False;self.operation='';self.error='';self.progress={};self.discovered={};self.notice='Найдите станции — проверки выполнятся автоматически';self.networks=subnets()
         self.operation_host='';self.tracked_host=''
         operations=self.private/'station-operations.json'
         self.station_operations=json.loads(operations.read_text(encoding='utf-8')) if operations.exists() else {}
@@ -54,6 +54,17 @@ class Application:
         if not self.settings['router'].get('address'):
             gateway=network_gateway(self.networks)
             if gateway:self.settings['router']['address']=gateway;self.configuration.write()
+    def issue_login(self):
+        code=secrets.token_urlsafe(24)
+        with self.mutex:
+            now=time.time();self.login_codes={k:v for k,v in self.login_codes.items() if v>now}
+            require(len(self.login_codes)<20,'Слишком много ссылок входа; перезапустите мастер.')
+            self.login_codes[code]=now+300
+        return code
+    def login_url(self,port):return 'http://127.0.0.1:'+str(port)+'/login/'+self.issue_login()
+    def consume_login(self,code):
+        with self.mutex:expiry=self.login_codes.pop(code,0)
+        return bool(expiry and expiry>time.time())
     def event(self,kind,data):
         with self.mutex:
             self.progress={'kind':kind,**copy.deepcopy(data)}
@@ -355,18 +366,30 @@ def handler(app):
         def reply(self,code,data,ctype='application/json; charset=utf-8'):
             body=data.encode() if isinstance(data,str) else json.dumps(data,ensure_ascii=False).encode()
             self.send_response(code);self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");self.end_headers();self.wfile.write(body)
-        def authorised(self,root=False):
+        def host_ok(self):
             expected='127.0.0.1:'+str(self.server.server_port)
             if self.headers.get('Host')!=expected:return False
             origin=self.headers.get('Origin')
-            if origin and origin!='http://'+expected:return False
-            token=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('token',[''])[0] if root else self.headers.get('X-Wizard-Token','')
-            return secrets.compare_digest(token,app.token)
+            return not origin or origin=='http://'+expected
+        def session_ok(self):
+            for part in self.headers.get('Cookie','').split(';'):
+                name,sep,value=part.strip().partition('=')
+                if sep and name=='wizard_session':return secrets.compare_digest(value,app.session_token)
+            return False
+        def authorised(self,root=False):
+            if not self.host_ok():return False
+            if root:return self.session_ok()
+            return secrets.compare_digest(self.headers.get('X-Wizard-Token',''),app.token) or self.session_ok()
+        def login(self,code):
+            if not self.host_ok() or not app.consume_login(code):return self.reply(403,{'error':'Ссылка входа недействительна. Запустите мастер заново.'})
+            body=b'';self.send_response(303);self.send_header('Location','/');self.send_header('Content-Length','0');self.send_header('Cache-Control','no-store');self.send_header('Set-Cookie','wizard_session='+app.session_token+'; HttpOnly; SameSite=Strict; Path=/');self.end_headers();return
         def do_GET(self):
             route=urllib.parse.urlsplit(self.path).path
+            if route.startswith('/login/'):return self.login(route[7:])
             if route=='/' and self.authorised(root=True):
-                html=(PACKAGE/'web/index.html').read_text(encoding='utf-8').replace('__TOKEN__',json.dumps(app.token));return self.reply(200,html,'text/html; charset=utf-8')
+                html=(PACKAGE/'web/index.html').read_text(encoding='utf-8');return self.reply(200,html,'text/html; charset=utf-8')
             if route=='/api/state' and self.authorised():return self.reply(200,app.state())
+            if route=='/api/login-url' and self.authorised():return self.reply(200,{'url':app.login_url(self.server.server_port)})
             if route=='/api/test-report' and self.authorised():
                 try:return self.reply(200,app.experimental.report(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('host',[''])[0]))
                 except WizardError as e:return self.reply(400,{'error':str(e)})
@@ -390,13 +413,13 @@ def handler(app):
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=18976);parser.add_argument('--private',type=Path,default=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'StationUpdateWizard');parser.add_argument('--no-browser',action='store_true');parser.add_argument('--config',type=Path);args=parser.parse_args()
-    app=Application(args.private,args.config);server=http.server.ThreadingHTTPServer(('127.0.0.1',args.port),handler(app));url=f'http://127.0.0.1:{server.server_port}/?token={app.token}'
-    save(app.private/'instance.json',{'pid':os.getpid(),'url':url,'server_path':str(PACKAGE/'server.py'),'version':VERSION})
-    print('Мастер обновления Яндекс Станций\n'+url+'\nВо время прошивки не выключайте компьютер и колонки. Закрытие вкладки не останавливает сервер.',flush=True)
+    app=Application(args.private,args.config);server=http.server.ThreadingHTTPServer(('127.0.0.1',args.port),handler(app));base=f'http://127.0.0.1:{server.server_port}/';login=app.login_url(server.server_port)
+    save(app.private/'instance.json',{'pid':os.getpid(),'url':base,'token':app.token,'server_path':str(PACKAGE/'server.py'),'version':VERSION})
+    print('Мастер обновления Яндекс Станций\n'+base+'\nВо время прошивки не выключайте компьютер и колонки. Закрытие вкладки не останавливает сервер.',flush=True)
     if not any(j['phase'] in ['installing','waiting','recovering','interrupted','verify_failed'] for j in app.coordinator.jobs.values()):app.start({'action':'discover'})
     if not args.no_browser:
         from bootstrap import open_interface
-        open_interface(url)
+        open_interface(login)
     try:server.serve_forever()
     except KeyboardInterrupt:print('Сервер остановлен. Незавершённое задание сохранено; продолжите его после запуска.')
     finally:

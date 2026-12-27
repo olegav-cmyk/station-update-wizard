@@ -26,9 +26,11 @@ def shutdown_status(state):
     return {'allowed':True,'reason':''}
 
 def endpoint(instance):
-    url=urllib.parse.urlsplit(instance.get('url',''));tokens=urllib.parse.parse_qs(url.query).get('token',[])
-    if url.scheme!='http' or url.hostname!='127.0.0.1' or url.username or len(tokens)!=1 or not 1024<=int(url.port or 0)<=65535:raise RestartError('Неверный адрес работающего мастера.')
-    return url,tokens[0]
+    url=urllib.parse.urlsplit(instance.get('url',''))
+    tokens=urllib.parse.parse_qs(url.query).get('token',[])
+    token=instance.get('token') or (tokens[0] if len(tokens)==1 else '')
+    if url.scheme!='http' or url.hostname!='127.0.0.1' or url.username or not isinstance(token,str) or not token or len(tokens)>1 or not 1024<=int(url.port or 0)<=65535:raise RestartError('Неверный адрес работающего мастера.')
+    return url,token
 
 def restart_existing(instance,package):
     url,token=endpoint(instance)

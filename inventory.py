@@ -3,6 +3,7 @@ import concurrent.futures,hashlib,base64,json,re,socket,time,urllib.parse,urllib
 from pathlib import Path
 import paramiko
 from core import Device,ADB,Q,MODELS,SPACE_RESERVE,WizardError,require,open_official,official_url,validate_host,archival_binary
+from paths import PACKAGE
 
 MODEL_NAMES={'YNDX-00020':'Станция Мини 2 с часами','YNDX-00021':'Станция Мини 2 без часов','YNDX-00051':'Станция 2'}
 def thumbnail(info):
@@ -46,11 +47,11 @@ def read_device(d,info,jobs=None,private=None):
     info['chatgpt_model']=cfg.get('llm_model','');info['chatgpt_reasoning']=cfg.get('llm_reasoning_effort','')
     env=d.run('if test -f /data/opt/quasar-bridge/runtime.env; then cat /data/opt/quasar-bridge/runtime.env; fi').decode()
     modes=re.findall(r'^\s*(?:export\s+)?QUASAR_EXPERT_MODE=(expert|act)\s*$',env,re.M);info['expert_mode']=modes[-1] if modes else 'expert'
-    manifest=json.loads((Path(__file__).parent/'vendor/expert/manifest.json').read_text(encoding='utf-8'))
+    manifest=json.loads((PACKAGE/'vendor/expert/manifest.json').read_text(encoding='utf-8'))
     from bridge_build import selected_package
     selected=selected_package(private,info.get('device_id'))
     if d.p.get('experimental_adapter')=='mango':
-        manifest=json.loads((Path(__file__).parent/'vendor/armv7/manifest.json').read_text(encoding='utf-8'));selected=None
+        manifest=json.loads((PACKAGE/'vendor/armv7/manifest.json').read_text(encoding='utf-8'));selected=None
     target_manifest=json.loads((selected/'manifest.json').read_text(encoding='utf-8')) if selected else manifest
     digest=d.run('if test -f /data/opt/quasar-bridge/app/bin/quasar-bridge; then sha256sum /data/opt/quasar-bridge/app/bin/quasar-bridge; fi').decode().split()
     matched=next((m for m in [target_manifest,manifest] if digest and m['binary_sha256']==digest[0]),None)

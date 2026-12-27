@@ -17,17 +17,17 @@ class LauncherTests(unittest.TestCase):
             self.assertIn('http://127.0.0.1:18976/',out.getvalue());self.assertIn('Скопируйте ссылку',out.getvalue())
     def test_existing_server_reused_without_starting_another(self):
         with tempfile.TemporaryDirectory() as t:
-            p=Path(t)/'StationUpdateWizard';p.mkdir();(p/'instance.json').write_text(json.dumps({'url':'http://127.0.0.1:18976/?token=fixture'}),encoding='utf-8')
-            response=Mock();response.read.return_value='<title>Мастер обновления</title>'.encode();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=False)
+            p=Path(t)/'StationUpdateWizard';p.mkdir();(p/'instance.json').write_text(json.dumps({'url':'http://127.0.0.1:18976/','token':'fixture'}),encoding='utf-8')
             state=Mock();state.read.return_value=json.dumps({'version':json.loads((Path(bootstrap.__file__).parent/'manifest.json').read_text())['version']}).encode();state.__enter__=Mock(return_value=state);state.__exit__=Mock(return_value=False)
-            with patch.dict('bootstrap.os.environ',{'LOCALAPPDATA':t}),patch('bootstrap.urllib.request.urlopen',side_effect=[response,state]),patch('bootstrap.open_interface') as opening,patch('bootstrap.subprocess.run') as spawn,patch('sys.stdout',new_callable=io.StringIO):
-                bootstrap.main();opening.assert_called_once();spawn.assert_not_called()
+            login=Mock();login.read.return_value=json.dumps({'url':'http://127.0.0.1:18976/login/fixture'}).encode();login.__enter__=Mock(return_value=login);login.__exit__=Mock(return_value=False)
+            with patch.dict('bootstrap.os.environ',{'LOCALAPPDATA':t}),patch('bootstrap.urllib.request.urlopen',side_effect=[state,login]) as http,patch('bootstrap.open_interface') as opening,patch('bootstrap.subprocess.run') as spawn,patch('sys.stdout',new_callable=io.StringIO):
+                bootstrap.main();opening.assert_called_once_with('http://127.0.0.1:18976/login/fixture');spawn.assert_not_called()
+                first=http.call_args_list[0].args[0];self.assertEqual(first.full_url,'http://127.0.0.1:18976/api/state');self.assertEqual(first.get_header('X-wizard-token'),'fixture')
     def test_old_server_is_restarted_before_launching_new_process(self):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t)/'StationUpdateWizard';p.mkdir();(p/'instance.json').write_text(json.dumps({'url':'http://127.0.0.1:18976/?token=fixture'}))
-            response=Mock();response.read.return_value=b'<meta content="Station Wizard">';response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=False)
-            state=Mock();state.read.return_value=b'{}';state.__enter__=Mock(return_value=state);state.__exit__=Mock(return_value=False)
-            with patch.dict('bootstrap.os.environ',{'LOCALAPPDATA':t}),patch('bootstrap.urllib.request.urlopen',side_effect=[response,state]),patch('bootstrap.subprocess.run') as spawn,patch('bootstrap.ensure_environment',return_value=p/'venv/Scripts/python.exe'),patch('lifecycle.restart_existing') as restart,patch('sys.stdout',new_callable=io.StringIO):
+            state=Mock();state.read.return_value=b'{"version":"0.0.1"}';state.__enter__=Mock(return_value=state);state.__exit__=Mock(return_value=False)
+            with patch.dict('bootstrap.os.environ',{'LOCALAPPDATA':t}),patch('bootstrap.urllib.request.urlopen',side_effect=[state]),patch('bootstrap.subprocess.run') as spawn,patch('bootstrap.ensure_environment',return_value=p/'venv/Scripts/python.exe'),patch('lifecycle.restart_existing') as restart,patch('sys.stdout',new_callable=io.StringIO):
                 bootstrap.main();restart.assert_called_once();self.assertEqual(spawn.call_count,2)
 
 class EnvironmentRepairTests(unittest.TestCase):

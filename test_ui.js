@@ -14,7 +14,7 @@ class Node {
  get text(){return this.textContent+this.children.map(n=>n.text??n).join(' ')}
 }
 const nodes=new Map();const document={createTextNode:text=>text,createElement:tag=>new Node(tag),getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Node('div'));return nodes.get(id)}};
-const context=vm.createContext({window:{WIZARD_TOKEN:'fixture',WIZARD_VERSION:JSON.parse(fs.readFileSync(__dirname+'/manifest.json','utf8')).version},document,console,Date,Map,Number,JSON,Error,clearInterval:()=>{},fetch:async()=>{throw Error('offline')}});
+const context=vm.createContext({window:{WIZARD_VERSION:JSON.parse(fs.readFileSync(__dirname+'/manifest.json','utf8')).version},document,console,Date,Map,Number,JSON,Error,clearInterval:()=>{},fetch:async()=>{throw Error('offline')}});
 const source=fs.readFileSync(__dirname+'/web/assets/app.js','utf8').split("document.querySelectorAll('[data-close]')")[0];
 vm.runInContext(source,context);
 const run=code=>vm.runInContext(code,context),box=document.getElementById('station-activity');

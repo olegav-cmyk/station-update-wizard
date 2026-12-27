@@ -7,7 +7,8 @@ from core import ADB,Q,WizardError,require,save,sha,validate_host,disable_launch
 from root_health import assess,process_alive,reachable,HELPER_REVISION,readiness_message
 from windows_ics import lease_status,launcher_failure
 
-PACKAGE=Path(__file__).resolve().parent;ASSETS=PACKAGE/'vendor/root';CATALOG=json.loads((ASSETS/'manifest.json').read_text(encoding='utf-8'))
+from paths import PACKAGE
+ASSETS=PACKAGE/'vendor/root';CATALOG=json.loads((ASSETS/'manifest.json').read_text(encoding='utf-8'))
 
 def extract_checked(archive,dest):
     require(sha(archive)==CATALOG['lite_kit_sha256'],'Исходники Root-стенда не совпали с закреплённой ревизией.')
@@ -107,7 +108,7 @@ class RootManager:
         s['approved_factory']='';save(folder/'session.json',s)
         for old in ['stop.request','observed.json','launcher-error.json','dhcp-stop.request']:(folder/old).unlink(missing_ok=True)
         # Fixed helper and a private JSON path; no credentials are put on the command line.
-        ps=PACKAGE/'start-root.ps1';args=['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(ps),'-Python',sys.executable,'-Session',str(Path(s['directory'])/'session.json')]
+        ps=PACKAGE/'start-root.ps1';args=['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(ps),'-Python',sys.executable,'-Session',str(Path(s['directory'])/'session.json')]+(['-Frozen'] if getattr(sys,'frozen',False) else [])
         if stop_ics:args.append('-StopICS')
         r=subprocess.run(args,capture_output=True,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW);require(r.returncode==0,'Root-стенд не запущен. Проверьте запрос UAC и свободные порты 53/80/443.')
         self.wait_ready(host)
@@ -136,7 +137,7 @@ class RootManager:
         require(not live.get('listening') and not live.get('streaming'),'Сначала остановите локальный сервер и верните DNS.')
         require(process_alive(lease.get('owner_pid')) is False,'Дождитесь завершения повышенного процесса Root: он сам восстанавливает ICS.')
         require(process_alive(live.get('pid')) is False,'Не подтверждена остановка процесса Root. Восстановление ICS отложено.')
-        args=['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(PACKAGE/'start-root.ps1'),'-Python',sys.executable,'-Session',str(Path(s['directory'])/'session.json'),'-RestoreICS']
+        args=['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(PACKAGE/'start-root.ps1'),'-Python',sys.executable,'-Session',str(Path(s['directory'])/'session.json'),'-RestoreICS']+(['-Frozen'] if getattr(sys,'frozen',False) else [])
         r=subprocess.run(args,capture_output=True,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW)
         require(r.returncode==0,'Восстановление ICS не запущено. Подтвердите UAC.')
         for _ in range(90):

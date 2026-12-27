@@ -3,7 +3,8 @@ import copy,hashlib,io,json,os,platform,re,shlex,shutil,subprocess,tarfile,time,
 from pathlib import Path
 from core import Device,WizardError,require,save,sha,free_bytes
 
-PACKAGE=Path(__file__).resolve().parent;BUNDLE=PACKAGE/'vendor/expert';REPO='https://github.com/skrashevich/quasar-bridge';PATCH='quasar-bridge-v0.8.2-expert.patch'
+from paths import PACKAGE
+BUNDLE=PACKAGE/'vendor/expert';REPO='https://github.com/skrashevich/quasar-bridge';PATCH='quasar-bridge-v0.8.2-expert.patch'
 
 def semver(value):
     m=re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)',str(value));require(m is not None,'Нужна стабильная версия Bridge вида v0.8.2.');return tuple(map(int,m.groups()))

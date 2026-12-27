@@ -1,10 +1,11 @@
-param([Parameter(Mandatory=$true)][string]$Python,[Parameter(Mandatory=$true)][string]$Session,[switch]$Elevated,[switch]$StopICS,[switch]$RestoreICS)
+param([Parameter(Mandatory=$true)][string]$Python,[Parameter(Mandatory=$true)][string]$Session,[switch]$Elevated,[switch]$StopICS,[switch]$RestoreICS,[switch]$Frozen)
 $ErrorActionPreference='Stop'
 if (-not $Elevated) {
     try {
         $rootArgs=@('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$PSCommandPath+'"'),'-Python',('"'+$Python+'"'),'-Session',('"'+$Session+'"'),'-Elevated')
         if ($StopICS) { $rootArgs+='-StopICS' }
         if ($RestoreICS) { $rootArgs+='-RestoreICS' }
+        if ($Frozen) { $rootArgs+='-Frozen' }
         Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList $rootArgs | Out-Null
         exit 0
     } catch { exit 1 }
@@ -25,7 +26,11 @@ try {
     if ($StopICS) { Suspend-IcsLease }
     $script:icsStage='root-launch'
     $ErrorActionPreference='Continue'
-    & $Python -u (Join-Path $PSScriptRoot 'root_server.py') --session $Session *> (Join-Path $rootFolder 'server.PRIVATE.log')
+    if ($Frozen) {
+        & $Python -u '--_root-server' '--session' $Session *> (Join-Path $rootFolder 'server.PRIVATE.log')
+    } else {
+        & $Python -u (Join-Path $PSScriptRoot 'root_server.py') --session $Session *> (Join-Path $rootFolder 'server.PRIVATE.log')
+    }
     $exitCode=$LASTEXITCODE
     $ErrorActionPreference='Stop'
 } catch {
