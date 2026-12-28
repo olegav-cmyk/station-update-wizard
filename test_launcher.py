@@ -63,4 +63,14 @@ class EnvironmentRepairTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             python=Path(tmp)/'venv/Scripts/python.exe';response=Mock(returncode=0,stdout=json.dumps({'version':[3,14,10],'prefix':str(Path(tmp)/'other'),'base_prefix':str(Path(tmp)/'base')}),stderr='')
             with patch('bootstrap.subprocess.run',return_value=response):self.assertFalse(bootstrap.environment_probe(python)['ok'])
+class BuildExeTests(unittest.TestCase):
+    def test_frozen_build_bundles_runtime_ssl_patch_certificate(self):
+        import ssl
+        spec=importlib.util.spec_from_file_location('build_exe_tool',Path(__file__).resolve().parent/'tools'/'build_exe.py');tool=importlib.util.module_from_spec(spec);spec.loader.exec_module(tool)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp);(folder/'codex-rejected-cas.pem').write_text('fixture',encoding='utf-8')
+            with patch.object(ssl,'__file__',str(folder/'ssl.py')):self.assertEqual(tool.ssl_compat_data(),[str(folder/'codex-rejected-cas.pem')+os.pathsep+'.'])
+            with patch.object(ssl,'__file__',str(folder/'missing'/'ssl.py')):self.assertEqual(tool.ssl_compat_data(),[])
+            with patch.object(ssl,'__file__',None):self.assertEqual(tool.ssl_compat_data(),[])
+
 if __name__=='__main__':unittest.main()

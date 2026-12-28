@@ -1,8 +1,14 @@
 """Build the standalone Windows executable from the current source tree."""
-import argparse,hashlib,os,shutil,subprocess,sys,tempfile
+import argparse,hashlib,os,shutil,ssl,subprocess,sys,tempfile
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent.parent
+
+def ssl_compat_data():
+    source=getattr(ssl,'__file__',None)
+    if not source:return []
+    pem=Path(source).with_name('codex-rejected-cas.pem')
+    return [str(pem)+os.pathsep+'.'] if pem.is_file() else []
 
 def build(output=None,keep=False):
     output=Path(output or ROOT/'dist'/'StationUpdateWizard.exe');output.parent.mkdir(parents=True,exist_ok=True)
@@ -15,7 +21,7 @@ def build(output=None,keep=False):
          '--add-data',str(ROOT/'manifest.json')+os.pathsep+'.',
          '--add-data',str(ROOT/'config.example.json')+os.pathsep+'.',
          '--add-data',str(ROOT/'start-root.ps1')+os.pathsep+'.',
-         '--add-data',str(ROOT/'root-ics.ps1')+os.pathsep+'.',
+         '--add-data',str(ROOT/'root-ics.ps1')+os.pathsep+'.']+sum([['--add-data',item] for item in ssl_compat_data()],[])+[
          str(ROOT/'wizard_exe.py')]
     try:
         subprocess.run(cmd,cwd=ROOT,check=True)
