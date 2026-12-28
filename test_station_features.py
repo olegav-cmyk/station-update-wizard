@@ -1,4 +1,4 @@
-import copy,json,os,tempfile,unittest,zipfile,socket,socketserver,threading
+import copy,hashlib,json,os,tempfile,unittest,zipfile,socket,socketserver,threading
 from pathlib import Path
 from unittest.mock import Mock,patch
 import core,configuration,inventory,applications,rooting,root_server
@@ -71,6 +71,18 @@ class InventoryTests(unittest.TestCase):
             response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock();response.read.return_value=json.dumps({'hasUpdate':True,'version':'new','downloadUrl':'https://quasar.yandex.net/a'}).encode()
             with patch.object(inventory,'open_official',return_value=response):inventory.check_offer(info,t)
             self.assertFalse(info['space_enough']);self.assertEqual(info['required_bytes'],100+core.SPACE_RESERVE)
+    def test_update_offer_survives_failed_size_head(self):
+        with tempfile.TemporaryDirectory() as t:
+            info={'device_id':'fixture','platform':'yandexmini_2','firmware':'old','free_bytes':100}
+            response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=None);response.read.return_value=json.dumps({'hasUpdate':True,'version':'new','downloadUrl':'https://quasar.yandex.net/a'}).encode()
+            with patch.object(inventory,'open_official',return_value=response),patch.object(inventory.urllib.request,'build_opener',side_effect=OSError('CDN HEAD failed')):
+                inventory.check_offer(info,t)
+            self.assertEqual(info['update'],{'hasUpdate':True,'version':'new','bytes':None})
+    def test_update_error_is_specific_and_sanitized(self):
+        with tempfile.TemporaryDirectory() as t:
+            with patch.object(inventory,'Device',side_effect=core.WizardError('no access')),patch.object(inventory,'check_offer',side_effect=TimeoutError('read timed out FIXTUREID')):
+                info=inventory.probe('192.168.1.20',{'device_id':'FIXTUREID'},{'host':'192.168.1.20'},'',t)
+            self.assertIn('тайм-аут',info['update_error']);self.assertNotIn('FIXTUREID',info['update_error']);self.assertIn(info['update_error'],info['diagnostic_notes'])
 
 class ApplicationsTests(unittest.TestCase):
     def test_chat_configuration_preserves_expert_and_custom_routes(self):
@@ -159,6 +171,21 @@ class RootGuardTests(unittest.TestCase):
             with zipfile.ZipFile(p,'w') as z:z.writestr('kit/../../escape.txt','bad')
             with patch.dict(rooting.CATALOG,{'lite_kit_sha256':core.sha(p)}),self.assertRaises(core.WizardError):rooting.extract_checked(p,Path(t)/'out')
             self.assertFalse((Path(t)/'escape.txt').exists())
+    def test_root_image_download_uses_official_fallback(self):
+        data=b'root-fixture';model={'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest(),'url':'https://cdnriqbxswemmatxzibl.svc.cdn.yandex.net/a.zip','fallback_url':'https://quasar.s3.yandex.net/b.zip'}
+        response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=None);response.headers={'Content-Length':str(len(data))};response.read=Mock(side_effect=[data,b''])
+        events=[]
+        with tempfile.TemporaryDirectory() as t,patch.object(rooting,'open_official',side_effect=[core.WizardError('primary down'),response]) as opened,patch.object(rooting,'verify_package') as verify:
+            dest=Path(t)/'firmware'/'root.zip';url=rooting.download_image(dest,'yandexmini_2',model,'192.168.1.20',lambda *a:events.append(a))
+            self.assertEqual(dest.read_bytes(),data);self.assertIn('quasar.s3.yandex.net',url);self.assertEqual(opened.call_count,2);verify.assert_called_once_with(dest.with_suffix('.part'),'yandexmini_2');self.assertTrue(events)
+    def test_root_image_download_rejects_hash_mismatch(self):
+        data=b'wrong-fixture';model={'bytes':len(data),'sha256':'0'*64,'url':'https://cdnriqbxswemmatxzibl.svc.cdn.yandex.net/a.zip','fallback_url':'https://quasar.s3.yandex.net/b.zip'};responses=[]
+        for _ in range(2):
+            response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=None);response.headers={'Content-Length':str(len(data))};response.read=Mock(side_effect=[data,b'']);responses.append(response)
+        with tempfile.TemporaryDirectory() as t,patch.object(rooting,'open_official',side_effect=responses),patch.object(rooting,'verify_package'):
+            dest=Path(t)/'root.zip'
+            with self.assertRaisesRegex(core.WizardError,'SHA-256'):rooting.download_image(dest,'yandexmini_2',model)
+            self.assertFalse(dest.exists());self.assertFalse(dest.with_suffix('.part').exists())
     def test_approval_requires_real_observation_exact_id_and_typed_version(self):
         with tempfile.TemporaryDirectory() as t:
             app=Mock();app.private=Path(t);m=rooting.RootManager(app);s=self.session();s.update(directory=t,phase='running');m.sessions[s['station_ip']]=s;factory=rooting.CATALOG['models']['yandexmini_2']['known_factory'][0]

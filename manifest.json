@@ -1,14 +1,14 @@
 {
-  "version": "0.9.9",
-  "date": "2026-12-27",
+  "version": "0.9.10",
+  "date": "2026-12-28",
   "platforms": [
     "yandexmini_2",
     "yandexmidi"
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 577,
-  "ui_status_regression_checks": 321,
+  "tests_passed": 581,
+  "ui_status_regression_checks": 324,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -172,7 +172,7 @@
   "smartphone_hotspot_implemented": true,
   "bootstrap_environment_health_checked": true,
   "bootstrap_missing_base_auto_repair": true,
-  "ui_assertions_passed": 321,
+  "ui_assertions_passed": 324,
   "chatgpt_chat_revision": 1,
   "chatgpt_chat_default": "station",
   "chatgpt_chat_live_context_verified": true,

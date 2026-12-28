@@ -1,5 +1,5 @@
 """Read-only discovery diagnostics; a closed port never means 'no root'."""
-import concurrent.futures,hashlib,base64,json,re,socket,time,urllib.parse,urllib.request
+import concurrent.futures,hashlib,base64,json,re,socket,time,urllib.error,urllib.parse,urllib.request
 from pathlib import Path
 import paramiko
 from core import Device,ADB,Q,MODELS,SPACE_RESERVE,WizardError,require,open_official,official_url,validate_host,archival_binary
@@ -91,6 +91,16 @@ def read_device(d,info,jobs=None,private=None):
     except OSError:info['root_adb_port']=False
     return info
 
+def offer_error(error,info):
+    if isinstance(error,urllib.error.HTTPError):detail='HTTP '+str(error.code)
+    elif isinstance(error,urllib.error.URLError):detail=str(error.reason or '')
+    else:detail=str(error or '')
+    detail=' '.join((detail or type(error).__name__).split())[:160]
+    if 'timed out' in detail.lower():detail='тайм-аут запроса к серверу обновлений'
+    device_id=str(info.get('device_id') or '')
+    if device_id:detail=detail.replace(device_id,'…')
+    return 'Ошибка проверки обновлений: '+detail
+
 def check_offer(info,private):
     if not all(info.get(k) for k in ['device_id','platform','firmware']):return
     query=urllib.parse.urlencode({'device_id':info['device_id'],'platform':info['platform'],'version':info['firmware']})
@@ -102,9 +112,11 @@ def check_offer(info,private):
         cached=Path(private)/'downloads'/info['platform']/(str(offer['version'])+'.json')
         if cached.exists():size=int(json.loads(cached.read_text(encoding='utf-8')).get('bytes',0))
         if not size:
-            from core import OfficialRedirect
-            req=urllib.request.Request(url,method='HEAD')
-            with urllib.request.build_opener(OfficialRedirect()).open(req,timeout=10) as r:size=int(r.headers.get('Content-Length','0'))
+            try:
+                from core import OfficialRedirect
+                req=urllib.request.Request(url,method='HEAD')
+                with urllib.request.build_opener(OfficialRedirect()).open(req,timeout=10) as r:size=int(r.headers.get('Content-Length','0'))
+            except Exception:size=0
         safe['bytes']=size or None
         if info.get('free_bytes') is not None and size:info['space_enough']=info['free_bytes']>=size+SPACE_RESERVE;info['required_bytes']=size+SPACE_RESERVE
 
@@ -141,8 +153,10 @@ def probe(host,hint,profile,adb,private,jobs=None):
         except Exception:pass
     info['model']=MODEL_NAMES.get(info.get('model_id')) or MODELS.get(info.get('platform'),{}).get('name') or info.get('model') or 'Модель не определена'
     info['thumbnail']=thumbnail(info)
+    info.pop('update',None);info.pop('update_error',None)
     try:check_offer(info,private)
-    except Exception:errors.append('Обновления сейчас не проверены: проверьте интернет или повторите поиск.')
+    except Exception as error:
+        note=offer_error(error,info);info['update_error']=note;errors.append(note)
     info['diagnostic_notes']=errors;return info
 
 def refresh(app,hosts):

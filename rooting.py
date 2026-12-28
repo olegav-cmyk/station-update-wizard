@@ -3,7 +3,7 @@ import base64,hashlib,json,os,re,shlex,shutil,subprocess,sys,time,urllib.request
 from pathlib import Path
 import paramiko
 from Crypto.PublicKey import RSA
-from core import ADB,Q,WizardError,require,save,sha,validate_host,disable_launch,verify_package
+from core import ADB,Q,WizardError,require,save,sha,validate_host,disable_launch,verify_package,open_official,official_url
 from root_health import assess,process_alive,reachable,HELPER_REVISION,readiness_message
 from windows_ics import lease_status,launcher_failure
 
@@ -19,6 +19,30 @@ def extract_checked(archive,dest):
             parts=Path(item.filename).parts;require(len(parts)>1 and '..' not in parts and not Path(item.filename).is_absolute(),'Неверный путь в исходном ZIP.')
             target=(dest/Path(*parts[1:])).resolve();require(target.is_relative_to(dest.resolve()),'Путь выходит из каталога стенда.')
             target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(z.read(item))
+
+def image_urls(model):
+    urls=[u for u in [model.get('url'),model.get('fallback_url')] if u]
+    require(urls,'Для образа Root не задана официальная ссылка.')
+    return list(dict.fromkeys(official_url(u) for u in urls))
+
+def download_image(dest,platform,model,host='',event=None):
+    dest=Path(dest);dest.parent.mkdir(parents=True,exist_ok=True);part=dest.with_suffix('.part');urls=image_urls(model);errors=[];emit=event or (lambda *args:None)
+    try:
+        for url in urls:
+            received=0
+            try:
+                with open_official(url,timeout=90) as r,part.open('wb') as out:
+                    total=int(r.headers.get('Content-Length') or 0);require(not total or total==model['bytes'],'Сервер отдал образ Root неожиданного размера.')
+                    while chunk:=r.read(512*1024):
+                        received+=len(chunk);require(received<=model['bytes'],'Образ Root больше ожидаемого размера.');out.write(chunk);emit('download',{'received':received,'total':model['bytes'],'host':host})
+                require(received==model['bytes'] and sha(part)==model['sha256'],'Размер или SHA-256 образа Root не совпал. Запись заблокирована.')
+                verify_package(part,platform);os.replace(part,dest);return url
+            except Exception as error:
+                errors.append(str(error)[:200])
+                if part.exists():part.unlink()
+        raise WizardError('Не удалось скачать образ Root: '+'; '.join(errors[-2:]))
+    finally:
+        if part.exists():part.unlink()
 
 class RootManager:
     def __init__(self,app):
@@ -74,16 +98,7 @@ class RootManager:
         helper=folder/'lite-kit-oauth.py'
         with urllib.request.urlopen(CATALOG['oauth_url'],timeout=30) as r:helper.write_bytes(r.read(128*1024))
         require(sha(helper)==CATALOG['oauth_sha256'],'OAuth-посредник не совпал с закреплённой версией.')
-        url='http://144.76.194.29:62891/'+platform+'/'+model['version']+'/update.zip';part=fw.with_suffix('.part');received=0
-        try:
-            with urllib.request.urlopen(url,timeout=90) as r,part.open('wb') as out:
-                while chunk:=r.read(512*1024):
-                    received+=len(chunk);require(received<=model['bytes'],'Образ Root больше ожидаемого размера.');out.write(chunk);self.app.event('download',{'received':received,'total':model['bytes'],'host':host})
-            require(received==model['bytes'] and sha(part)==model['sha256'],'Размер или SHA-256 образа Root не совпал. Запись заблокирована.')
-            verify_package(part,platform)
-            os.replace(part,fw)
-        finally:
-            if part.exists():part.unlink()
+        download_image(fw,platform,model,host,self.app.event)
         crc=0
         with fw.open('rb') as f:
             while chunk:=f.read(1024*1024):crc=zlib.crc32(chunk,crc)

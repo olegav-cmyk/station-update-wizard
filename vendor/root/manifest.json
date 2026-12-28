@@ -11,6 +11,8 @@
       "version": "0.369.1.46.4778262943.20261013.299",
       "bytes": 67796480,
       "sha256": "192aa9842c77257c4955c9a02cea837f91217d25206d2368815700280ab3c8c3",
+      "url": "https://cdnriqbxswemmatxzibl.svc.cdn.yandex.net/yandexmini_2/ota/user/7ce77cd8-0dba-45ab-8938-b751dc2d1988/0.369.1.46.4778262943.20261013.299.zip",
+      "fallback_url": "https://quasar.s3.yandex.net/yandexmini_2/ota/user/7ce77cd8-0dba-45ab-8938-b751dc2d1988/0.369.1.46.4778262943.20261013.299.zip",
       "known_factory": [
         "0.18.1.11.1372355372.20220711.factory-4",
         "0.17.1.32.1145264292.20211203.factory-3",
@@ -22,6 +24,8 @@
       "version": "0.369.1.46.4793639783.20261020.295",
       "bytes": 87623680,
       "sha256": "f5bdc22b0a8547fe2dea6158d5f4aec248c018a0572715d6f9fbff6fa5dd4887",
+      "url": "https://cdnriqbxswemmatxzibl.svc.cdn.yandex.net/yandexmidi/ota/user/49d9c82b-1f52-4349-ae5b-076e59e51084/0.369.1.46.4793639783.20261020.295.zip",
+      "fallback_url": "https://quasar.s3.yandex.net/yandexmidi/ota/user/49d9c82b-1f52-4349-ae5b-076e59e51084/0.369.1.46.4793639783.20261020.295.zip",
       "known_factory": [
         "0.10.1.7.1662768509.20230310.factory-6.factory"
       ]

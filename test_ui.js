@@ -242,4 +242,8 @@ run("installTarget={application:'deepseek'};$('api-auth-mode').value='account';a
 run("installTarget={application:'gemini'};apiAuthFields()");assert.doesNotMatch(document.getElementById('api-account-note').textContent,/DeepSeek/);
 run("selectedHost='192.168.1.20';state={busy:false,phone:{devices:[],sessions:{[selectedHost]:{phase:'running',ready:true,ssid:'Alice-Test',password:'12345678'}}},root_sessions:{[selectedHost]:{transport:'phone-usb',listening:false,streaming:false}}};renderPhone({root:false})");assert.match(document.getElementById('phone-session-actions').text,/Перезапустить сервер подготовки/);
 run("state.root_sessions[selectedHost].streaming=true;renderPhone({root:false})");assert.doesNotMatch(document.getElementById('phone-session-actions').text,/Перезапустить сервер подготовки/);
+run("selectedHost='192.168.1.20';state={busy:false,devices:[{host:selectedHost,name:'Fixture',firmware:'0.380',root:true,ssh_connected:true,platform:'yandexmini_2',model_id:'YNDX-00021',device_id:'FIXTURE123',update_error:'Ошибка проверки обновлений: HTTP 503',programs:[],additional_programs:[]}],jobs:[],progress:{}};dialogHash='';renderStation()");
+assert.match(document.getElementById('station-facts').text,/HTTP 503/);
+assert.match(document.getElementById('firmware-actions').text,/HTTP 503/);
+assert.equal(document.getElementById('update-step-status').textContent,'Ошибка проверки');
 console.log(uiChecks+' UI assertions passed')})().catch(error=>{console.error(error);process.exitCode=1});
