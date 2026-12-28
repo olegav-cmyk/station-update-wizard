@@ -1,5 +1,5 @@
 {
-  "version": "0.9.11",
+  "version": "0.9.12",
   "date": "2026-12-28",
   "platforms": [
     "yandexmini_2",
@@ -7,7 +7,7 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 582,
+  "tests_passed": 583,
   "ui_status_regression_checks": 324,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,

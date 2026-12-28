@@ -1,4 +1,4 @@
-import importlib.util,io,unittest,json,tempfile,os,shutil,subprocess,sys
+import importlib.util,io,unittest,json,tempfile,os,shutil,subprocess,sys,hashlib
 from pathlib import Path
 from unittest.mock import patch,Mock
 import bootstrap
@@ -72,5 +72,13 @@ class BuildExeTests(unittest.TestCase):
             with patch.object(ssl,'__file__',str(folder/'ssl.py')):self.assertEqual(tool.ssl_compat_data(),[str(folder/'codex-rejected-cas.pem')+os.pathsep+'.'])
             with patch.object(ssl,'__file__',str(folder/'missing'/'ssl.py')):self.assertEqual(tool.ssl_compat_data(),[])
             with patch.object(ssl,'__file__',None):self.assertEqual(tool.ssl_compat_data(),[])
+    def test_frozen_build_includes_package_keys(self):
+        spec=importlib.util.spec_from_file_location('build_exe_tool',Path(__file__).resolve().parent/'tools'/'build_exe.py');tool=importlib.util.module_from_spec(spec);spec.loader.exec_module(tool)
+        with tempfile.TemporaryDirectory() as tmp:
+            def fake_run(cmd,**kwargs):
+                data=[cmd[i+1] for i,x in enumerate(cmd) if x=='--add-data'];self.assertTrue(any(item.endswith('keys'+os.pathsep+'keys') for item in data));dist=Path(cmd[cmd.index('--distpath')+1]);dist.mkdir(parents=True,exist_ok=True);(dist/'StationUpdateWizard.exe').write_bytes(b'exe');return Mock(returncode=0)
+            with patch.object(tool.subprocess,'run',side_effect=fake_run),patch.object(tool,'ssl_compat_data',return_value=[]):
+                output,digest=tool.build(Path(tmp)/'out.exe')
+            self.assertEqual(output.read_bytes(),b'exe');self.assertEqual(digest,hashlib.sha256(b'exe').hexdigest())
 
 if __name__=='__main__':unittest.main()

@@ -18,6 +18,7 @@ def build(output=None,keep=False):
          '--paths',str(ROOT),'--collect-all','playwright',
          '--add-data',str(ROOT/'web')+os.pathsep+'web',
          '--add-data',str(ROOT/'vendor')+os.pathsep+'vendor',
+         '--add-data',str(ROOT/'keys')+os.pathsep+'keys',
          '--add-data',str(ROOT/'manifest.json')+os.pathsep+'.',
          '--add-data',str(ROOT/'config.example.json')+os.pathsep+'.',
          '--add-data',str(ROOT/'start-root.ps1')+os.pathsep+'.',
