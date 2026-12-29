@@ -72,6 +72,9 @@ var outputMu sync.Mutex
 var fileMu sync.Mutex
 var diagMu sync.Mutex
 
+// 1400 leaves room for hotspot/USB paths that lose full-size 1500-byte packets.
+const relayMTU = 1400
+
 func event(v any) { outputMu.Lock(); defer outputMu.Unlock(); _ = json.NewEncoder(os.Stdout).Encode(v) }
 func diagLine(kind string, fields map[string]any) []byte {
 	if fields == nil {
@@ -128,20 +131,20 @@ func publicIPv4(s string) bool {
 }
 
 type Relay struct {
-	cfg           Config
-	stream        net.Conn
-	writeMu       sync.Mutex
-	mu            sync.Mutex
-	clients       []Client
-	pinned        string
-	upstream      bool
-	last          time.Time
-	peerDiag      string
-	upstreamDiag  bool
-	upstreamSeen  bool
-	connections   map[uint32]net.Conn
-	pending       map[uint32]chan bool
-	next          atomic.Uint32
+	cfg          Config
+	stream       net.Conn
+	writeMu      sync.Mutex
+	mu           sync.Mutex
+	clients      []Client
+	pinned       string
+	upstream     bool
+	last         time.Time
+	peerDiag     string
+	upstreamDiag bool
+	upstreamSeen bool
+	connections  map[uint32]net.Conn
+	pending      map[uint32]chan bool
+	next         atomic.Uint32
 }
 
 func (r *Relay) send(v Message) error {
@@ -370,6 +373,7 @@ func (r *Relay) dns(b []byte) []byte {
 		for _, d := range rt.Domains {
 			if name == d {
 				ips = []net.IP{net.ParseIP("10.254.254.2")}
+				diag("dns_root", map[string]any{"name": name, "ip": "10.254.254.2"})
 				break
 			}
 		}
@@ -416,16 +420,30 @@ func copyBoth(a, b net.Conn) {
 	go func() { io.Copy(b, a); done <- struct{}{} }()
 	<-done
 }
-func copyBothStats(client, server net.Conn) (int64, int64) {
+
+type copyStats struct {
+	Sent, Received    int64
+	EndedBy, EndError string
+}
+
+func copyBothStats(client, server net.Conn) copyStats {
 	var sent, received atomic.Int64
-	done := make(chan struct{}, 2)
-	go func() { n, _ := io.Copy(server, client); sent.Store(n); done <- struct{}{} }()
-	go func() { n, _ := io.Copy(client, server); received.Store(n); done <- struct{}{} }()
-	<-done
+	type flow struct {
+		direction string
+		err       error
+	}
+	done := make(chan flow, 2)
+	go func() { n, e := io.Copy(server, client); sent.Store(n); done <- flow{"client_to_server", e} }()
+	go func() { n, e := io.Copy(client, server); received.Store(n); done <- flow{"server_to_client", e} }()
+	first := <-done
 	client.Close()
 	server.Close()
 	<-done
-	return sent.Load(), received.Load()
+	result := copyStats{Sent: sent.Load(), Received: received.Load(), EndedBy: first.direction}
+	if first.err != nil {
+		result.EndError = first.err.Error()
+	}
+	return result
 }
 func (r *Relay) tcp(c net.Conn, id stack.TransportEndpointID) {
 	defer c.Close()
@@ -517,8 +535,12 @@ func (r *Relay) tcp(c net.Conn, id stack.TransportEndpointID) {
 			return
 		}
 		diag("public_connected", map[string]any{"ip": ip, "port": port, "ms": time.Since(start).Milliseconds()})
-		sent, received := copyBothStats(c, upstream)
-		diag("public_closed", map[string]any{"ip": ip, "port": port, "ms": time.Since(start).Milliseconds(), "client_bytes": sent, "server_bytes": received})
+		stats := copyBothStats(c, upstream)
+		fields := map[string]any{"ip": ip, "port": port, "ms": time.Since(start).Milliseconds(), "client_bytes": stats.Sent, "server_bytes": stats.Received, "ended_by": stats.EndedBy}
+		if stats.EndError != "" {
+			fields["end_error"] = stats.EndError
+		}
+		diag("public_closed", fields)
 		return
 	}
 	copyBoth(c, upstream)
@@ -553,7 +575,7 @@ func main() {
 	if !load(*file, &cfg) || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(cfg.Token) || !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(cfg.SessionID) || (cfg.ExpectedMac != "" && !macPattern.MatchString(strings.ToLower(cfg.ExpectedMac))) || cfg.GatePath == "" || cfg.StopPath == "" {
 		os.Exit(2)
 	}
-	diag("relay_start", map[string]any{"pinned_mac": cfg.ExpectedMac != "", "pid": os.Getpid()})
+	diag("relay_start", map[string]any{"pinned_mac": cfg.ExpectedMac != "", "pid": os.Getpid(), "mtu": relayMTU})
 	defer diag("relay_stop", nil)
 	r := &Relay{cfg: cfg, pinned: strings.ToLower(cfg.ExpectedMac), connections: map[uint32]net.Conn{}, pending: map[uint32]chan bool{}}
 	listener, e := net.Listen("tcp4", "127.0.0.1:0")
@@ -593,7 +615,7 @@ func main() {
 	diag("usb_connected", nil)
 	s := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol}})
 	defer s.Close()
-	endpoint := channel.New(256, 1500, "")
+	endpoint := channel.New(256, relayMTU, "")
 	if e := s.CreateNIC(1, endpoint); e != nil {
 		return
 	}

@@ -1,8 +1,8 @@
 {
-  "package_version": "0.2.10-armv7",
+  "package_version": "0.2.11-armv7",
   "base": "Quasar Bridge v0.8.2 plus Expert, Act mode and native voice-session fixes",
   "architecture": "linux-armv7",
-  "binary_sha256": "4473b4b56276bbcccc786bf7a615121889d804aa15f2d2931a0fbf496c82e817",
+  "binary_sha256": "8d8461619626a91569e5ee3a5441e0e9ea43809a70124cea95c50bb334607084",
   "supported_firmware": [
     "0.369.1.46.4778262943.20261013.299",
     "0.369.1.46.4793639783.20261020.295",
@@ -11,7 +11,7 @@
     "0.377.1.17.4889504775.20261125.307",
     "0.377.1.17.4889499671.20261125.303"
   ],
-  "modified": "2026-12-21",
+  "modified": "2026-12-29",
   "build": {
     "go": "go version go1.27.5 windows/amd64",
     "GOOS": "linux",
@@ -24,14 +24,14 @@
     "GOARM": "7"
   },
   "upstream_commit": "8bec6a441b264c4638c704ced94b0f78856b221d",
-  "install_archive_sha256": "ee5fbb0f5df689f07579299b36fe3d3caf802a13a35bc1efe7a5d478983a78e1",
-  "integration": "Station Wizard 0.9.13; persistent ChatGPT station chat; persistent DeepSeek station chat, reasoning effort and web search (relay web_search + official deepseek_web_search); Expert/Act chats; DeepSeek (official API, account, OpenAI-compatible relay base_url, voice trigger «спроси у китайца») and Gemini",
+  "install_archive_sha256": "a83cc7509648078d93254016f9a49f99d89875820b05b36fc16830ab639d5ff5",
+  "integration": "Station Wizard 0.9.14; persistent ChatGPT station chat; persistent DeepSeek station chat, reasoning effort and web search (relay web_search + official deepseek_web_search); Expert/Act chats; DeepSeek (official API, account, OpenAI-compatible relay base_url, voice trigger «спроси у китайца») and Gemini",
   "act_support_revision": 1,
-  "corresponding_source_sha256": "6bee2a7b9fabee7080a7abeea77bee6ee56a50ac76e43a424a50c9c443996fbf",
+  "corresponding_source_sha256": "9e3eea9403af3533e2a4e456625eff68ad9c08a7b3a39b25f5ab156cc3bc9fd1",
   "automatic_bridge_retirement": true,
   "bridge_version": "0.8.2",
   "api_providers_revision": 1,
-  "patch_sha256": "8bfe9de11dea9cc1aebf0329e3e4322298ba734507436e5f56d2b46665f0d1f5",
+  "patch_sha256": "108bc535692fcfbfd455caceadd969a08ce3eb5a317f8cc57a349e76a85a83f5",
   "expert_chat_revision": 1,
   "expert_chat_modes": [
     "station",
@@ -60,8 +60,8 @@
   "hardware_tested": false,
   "host_fixture_tests_passed": false,
   "test_fixture": "provider-tests-armv7.gz",
-  "test_fixture_sha256": "032b29ad6a35607742f0eaa816aa371c6a71afd4c3d03129de3455d0a692416c",
-  "test_binary_sha256": "7fe586df9f1265195181aa512da1562caac6d38bf505c7ecfd0dfe9bf264af54",
-  "test_binary_bytes": 40328203,
+  "test_fixture_sha256": "aae3e3991a72bbf9226657088d2e43bc319da1bed1d8ce43b2d9618e2711d79d",
+  "test_binary_sha256": "15945703767e464a1ce96bb55ca8ab4cbfe8ac5daa3866918bd22492f5b3b43b",
+  "test_binary_bytes": 40328914,
   "test_fixture_compiled": true
 }

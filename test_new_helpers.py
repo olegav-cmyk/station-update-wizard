@@ -93,6 +93,16 @@ class APIConfigurationTests(unittest.TestCase):
             for provider,key,model in [('claude','fixture-key-123456','model'),('deepseek','short','model'),('gemini','fixture-key-123456','model;reboot')]:
                 with self.assertRaises(WizardError):api.install(Mock(),'192.168.1.20',provider,key,model)
             device.assert_not_called()
+    def test_deepseek_official_base_url_is_treated_as_official(self):
+        for official in ['https://api.deepseek.com','https://api.deepseek.com/','https://api.deepseek.com/v1','https://api.deepseek.com/v1/']:
+            with self.subTest(official=official):
+                self.assertEqual(api.validate_base_url(official,'deepseek'),'')
+                _,_,creds=api.configure({},'',{},'deepseek','fixture-key-123456','deepseek-flash',None,official,'medium',True)
+                self.assertNotIn('base_url',creds['deepseek'])
+                self.assertEqual(api.remember_options('deepseek','api_key','deepseek-flash',official,'medium',True)['base_url'],'')
+        for relay in ['https://api.deepseek.com.evil.example/v1','https://api.deepseek.com/custom','https://api.modeler.market/v1']:
+            with self.subTest(relay=relay):
+                self.assertEqual(api.validate_credentials('deepseek','fixture-key-123456','deepseek-flash',None,relay)['base_url'],relay)
     def test_deepseek_relay_url_validation_and_credentials(self):
         self.assertEqual(api.validate_base_url('https://api.modeler.market/v1/'),'https://api.modeler.market/v1')
         self.assertEqual(api.validate_base_url(''),'')

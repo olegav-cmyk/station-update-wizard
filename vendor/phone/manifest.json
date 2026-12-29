@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "5",
+  "version": "6",
   "android_tested": "Vivo X200 Pro / Android 17 (API 37), shell UID 2000",
   "root_flash_hardware_tested": false,
   "go": "1.27.5",
@@ -8,7 +8,7 @@
   "ecj": "3.46.100",
   "sha256": {
     "phone-bridge.dex": "4b16fd4003cb8ee5d6d6d8177640762dd81a391cf028af219e50920da6cfd9f0",
-    "phone-relay-windows-amd64.exe": "cf0ce76a9b56323e3ca7203ddacb7138806f77904686762276d88232ab486b74",
-    "phone-relay-windows-arm64.exe": "9f500bd40a236d005e6fcb8aeabfecb68da83049ca5878ad858b163a49ae3915"
+    "phone-relay-windows-amd64.exe": "19f85bd96e7e007ffd98f32c93ab706c274ea65f736ef1f5c9bb1c5c799238bb",
+    "phone-relay-windows-arm64.exe": "7b5b10d48d0dcae6618b98a6cf0ef4c2b640e4ecdc6aae0fca3525b095412bcc"
   }
 }

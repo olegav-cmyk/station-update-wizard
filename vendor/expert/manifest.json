@@ -1,8 +1,8 @@
 {
-  "package_version": "0.2.10",
+  "package_version": "0.2.11",
   "base": "Quasar Bridge v0.8.2 plus Expert, Act mode and native voice-session fixes",
   "architecture": "linux-arm64",
-  "binary_sha256": "e0a7de17f5c2db5504b5175e32d1bc38b42f0946c4881a917965d37d5b9ab888",
+  "binary_sha256": "bb955632e40d99aa7c4bb1ed31c1733819949643b056a3c307ac9e660f81ae08",
   "supported_firmware": [
     "0.369.1.46.4778262943.20261013.299",
     "0.369.1.46.4793639783.20261020.295",
@@ -11,9 +11,9 @@
     "0.377.1.17.4889504775.20261125.307",
     "0.377.1.17.4889499671.20261125.303"
   ],
-  "modified": "2026-12-21",
+  "modified": "2026-12-29",
   "build": {
-    "go": "1.27.4",
+    "go": "1.27.5",
     "GOOS": "linux",
     "GOARCH": "arm64",
     "CGO_ENABLED": "0",
@@ -23,14 +23,14 @@
     ]
   },
   "upstream_commit": "8bec6a441b264c4638c704ced94b0f78856b221d",
-  "install_archive_sha256": "9538a0ecf370fc0d12712570a9b34d0a2798f87fe573853e736589ced864f23d",
-  "integration": "Station Wizard 0.9.13; persistent ChatGPT station chat; persistent DeepSeek station chat, reasoning effort and web search (relay web_search + official deepseek_web_search); Expert/Act chats; DeepSeek (official API, account, OpenAI-compatible relay base_url, voice trigger «спроси у китайца») and Gemini",
+  "install_archive_sha256": "91bf8658d18bd69c2e553be434aaba51226839ea9ce8bc75896ba8c2cfa616e3",
+  "integration": "Station Wizard 0.9.14; persistent ChatGPT station chat; persistent DeepSeek station chat, reasoning effort and web search (relay web_search + official deepseek_web_search); Expert/Act chats; DeepSeek (official API, account, OpenAI-compatible relay base_url, voice trigger «спроси у китайца») and Gemini",
   "act_support_revision": 1,
-  "corresponding_source_sha256": "6bee2a7b9fabee7080a7abeea77bee6ee56a50ac76e43a424a50c9c443996fbf",
+  "corresponding_source_sha256": "9e3eea9403af3533e2a4e456625eff68ad9c08a7b3a39b25f5ab156cc3bc9fd1",
   "automatic_bridge_retirement": true,
   "bridge_version": "0.8.2",
   "api_providers_revision": 1,
-  "patch_sha256": "8bfe9de11dea9cc1aebf0329e3e4322298ba734507436e5f56d2b46665f0d1f5",
+  "patch_sha256": "108bc535692fcfbfd455caceadd969a08ce3eb5a317f8cc57a349e76a85a83f5",
   "expert_chat_revision": 1,
   "expert_chat_modes": [
     "station",

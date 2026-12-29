@@ -28,16 +28,18 @@ def validate_web_search(provider,value,account=False):
     require(not account,'Поиск в интернете доступен для DeepSeek через API-ключ, а не через аккаунт Harness.')
     return True
 
-def validate_base_url(value):
+def validate_base_url(value,provider=''):
     require(value is None or isinstance(value,str),'Адрес сервера-посредника должен быть строкой.')
     value=(value or '').strip()
     if not value:return ''
     parsed=urllib.parse.urlsplit(value)
     require(bool(parsed.hostname) and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment and (parsed.scheme=='https' or (parsed.scheme=='http' and parsed.hostname in ['127.0.0.1','localhost'])),'Адрес сервера-посредника должен быть HTTPS (http допустим только для 127.0.0.1).')
+    if provider=='deepseek' and parsed.scheme=='https' and parsed.netloc.lower()=='api.deepseek.com' and parsed.path.rstrip('/') in ['','/v1']:
+        return ''
     return value.rstrip('/')
 
 def validate_credentials(provider,key,model,credentials=None,base_url=''):
-    base=validate_base_url(base_url)
+    base=validate_base_url(base_url,provider)
     if credentials is None:
         validate_options(provider,key,model)
         require(not base or provider=='deepseek','Свой сервер-посредник поддерживается только для DeepSeek.')
@@ -93,7 +95,7 @@ def remember_options(provider,auth_mode,model,base_url='',reasoning_effort='',we
     require(auth_mode in ['api_key','account'],'Выберите способ входа.')
     if auth_mode=='account':return {'auth_mode':'account','model':model,'base_url':'','reasoning_effort':'','web_search':False}
     if provider=='gemini':return {'auth_mode':'api_key','model':model,'base_url':'','reasoning_effort':'','web_search':False}
-    return {'auth_mode':'api_key','model':model,'base_url':validate_base_url(base_url),'reasoning_effort':validate_reasoning(provider,reasoning_effort),'web_search':validate_web_search(provider,web_search,False)}
+    return {'auth_mode':'api_key','model':model,'base_url':validate_base_url(base_url,provider),'reasoning_effort':validate_reasoning(provider,reasoning_effort),'web_search':validate_web_search(provider,web_search,False)}
 
 def existing_key(app,host,provider):
     with Device(app.coordinator.profiles[host]) as d:

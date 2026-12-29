@@ -317,10 +317,10 @@ index 0000000..e5ef6b2
 +}
 diff --git a/cmd/quasar-bridge/api_providers.go b/cmd/quasar-bridge/api_providers.go
 new file mode 100644
-index 0000000..86168aa
+index 0000000..5d3494e
 --- /dev/null
 +++ b/cmd/quasar-bridge/api_providers.go
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,319 @@
 +package main
 +
 +import (
@@ -384,7 +384,11 @@ index 0000000..86168aa
 +			if name != "deepseek" || !validAPIBaseURL(cfg.BaseURL) {
 +				continue
 +			}
-+			cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
++			if officialDeepSeekBaseURL(cfg.BaseURL) {
++				cfg.BaseURL = ""
++			} else {
++				cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
++			}
 +		}
 +		if cfg.ReasoningEffort != "" {
 +			if name != "deepseek" || !validAPIReasoning(cfg.ReasoningEffort) {
@@ -573,6 +577,18 @@ index 0000000..86168aa
 +	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
 +}
 +
++func officialDeepSeekBaseURL(raw string) bool {
++	u, err := url.Parse(raw)
++	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
++		return false
++	}
++	if !strings.EqualFold(u.Host, "api.deepseek.com") {
++		return false
++	}
++	path := strings.TrimRight(u.Path, "/")
++	return path == "" || path == "/v1"
++}
++
 +func validAPIReasoning(value string) bool {
 +	switch value {
 +	case "none", "low", "medium", "high", "xhigh":
@@ -626,10 +642,10 @@ index 0000000..86168aa
 +}
 diff --git a/cmd/quasar-bridge/api_providers_test.go b/cmd/quasar-bridge/api_providers_test.go
 new file mode 100644
-index 0000000..4ac4e94
+index 0000000..edb2cce
 --- /dev/null
 +++ b/cmd/quasar-bridge/api_providers_test.go
-@@ -0,0 +1,291 @@
+@@ -0,0 +1,315 @@
 +package main
 +
 +import (
@@ -783,6 +799,30 @@ index 0000000..4ac4e94
 +	}
 +	if len(loadAPIProviders(bad)) != 0 {
 +		t.Fatal("invalid relay URL accepted")
++	}
++}
++func TestAPIProviderDeepSeekOfficialBaseURLNormalized(t *testing.T) {
++	for _, raw := range []string{"https://api.deepseek.com", "https://api.deepseek.com/", "https://api.deepseek.com/v1", "https://api.deepseek.com/v1/"} {
++		path := filepath.Join(t.TempDir(), "providers.json")
++		if err := os.WriteFile(path, []byte(`{"deepseek":{"api_key":"fixture-secret","model":"deepseek-flash","base_url":"`+raw+`","reasoning_effort":"medium","web_search":true}}`), 0600); err != nil {
++			t.Fatal(err)
++		}
++		providers := loadAPIProviders(path)
++		ds, ok := providers["deepseek"].(*apiCompleter)
++		if !ok || len(providers) != 1 || ds.config.BaseURL != "" {
++			t.Fatalf("official URL %q was treated as relay: %+v", raw, providers)
++		}
++	}
++	for _, raw := range []string{"https://api.modeler.market/v1", "https://api.deepseek.com/custom", "https://api.deepseek.com.evil.example/v1"} {
++		path := filepath.Join(t.TempDir(), "providers.json")
++		if err := os.WriteFile(path, []byte(`{"deepseek":{"api_key":"fixture-secret","model":"deepseek-flash","base_url":"`+raw+`"}}`), 0600); err != nil {
++			t.Fatal(err)
++		}
++		providers := loadAPIProviders(path)
++		ds, ok := providers["deepseek"].(*apiCompleter)
++		if !ok || ds.config.BaseURL != strings.TrimRight(raw, "/") {
++			t.Fatalf("relay URL %q was not preserved: %+v", raw, providers)
++		}
 +	}
 +}
 +func TestAPIProviderDeepSeekReasoningEffort(t *testing.T) {

@@ -201,19 +201,16 @@ func TestCopyBothStatsCountsBothDirections(t *testing.T) {
 		t.Fatal(err)
 	}
 	local, peer := net.Pipe()
-	done := make(chan [2]int64, 1)
-	go func() {
-		sent, received := copyBothStats(local, backend)
-		done <- [2]int64{sent, received}
-	}()
+	done := make(chan copyStats, 1)
+	go func() { done <- copyBothStats(local, backend) }()
 	go func() { _, _ = peer.Write([]byte("ping")) }()
 	reply := make([]byte, 5)
 	if _, err = io.ReadFull(peer, reply); err != nil {
 		t.Fatal(err)
 	}
 	peer.Close()
-	counts := <-done
-	if string(reply) != "pong!" || counts[0] != 4 || counts[1] != 5 {
-		t.Fatalf("Unexpected relay stats: reply=%q counts=%v", reply, counts)
+	stats := <-done
+	if string(reply) != "pong!" || stats.Sent != 4 || stats.Received != 5 || stats.EndedBy == "" {
+		t.Fatalf("Unexpected relay stats: reply=%q stats=%+v", reply, stats)
 	}
 }
