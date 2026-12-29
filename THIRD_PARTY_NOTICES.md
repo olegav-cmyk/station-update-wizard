@@ -8,6 +8,10 @@
   исходники, лицензия и уведомления сохранены в `vendor/expert/`.
 - Dropbear: лицензия Dropbear и включённых частей в `vendor/root/DROPBEAR-LICENSE`.
   Источники и контрольные суммы маршрута получения — `vendor/root/NOTICE.md`.
+  Для экспериментального Orion 64-битного SSH добавлены неизменённые бинарники
+  Alpine Linux v3.24 (dropbear 2026.95-r0, musl 1.2.6-r3, utmps-libs 0.1.3.3-r0,
+  skalibs-libs 2.15.0.0-r0, zlib 1.4-r0); версии, SHA-256 APK и тексты лицензий —
+  `vendor/root/ORION-SSH-NOTICE.md`.
 - lite-kit: MIT, исходники скачиваются по закреплённому коммиту; в архив не входят
   прошивки Яндекса. `vendor/root/LITE-KIT-LICENSE`, `NOTICE.md`, `manifest.json`.
 - AmneziaWG userspace proxy: лицензия WireGuard/AmneziaWG и зависимости MIT/BSD/

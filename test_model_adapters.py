@@ -238,6 +238,62 @@ class ManagerTests(unittest.TestCase):
    with patch.object(m,'confirmed',return_value=(p,facts)),patch.object(m,'adb',return_value=a),patch('experimental.paramiko.PKey.from_path',return_value=k),self.assertRaisesRegex(WizardError,'ABI'):m.install_ssh(HOST,facts['probe_id'],True)
    self.assertFalse(any('/setup.sh' in c.args[0] for c in a.shell.call_args_list));self.assertFalse(any('reboot' in c.args[0] for c in a.shell.call_args_list))
    folder=next((Path(tmp)/'experimental-backups').iterdir());self.assertTrue((folder/'launch.original.PRIVATE').is_file())
+ def test_collect_reads_existing_marker_files_as_well_as_text_configs(self):
+  from model_adapters import collect
+  def run(command,*args,**kwargs):
+   if command.startswith('for p in /data/quasar'):return b'/data/quasar_activate_adb_quasmodrom\n/data/quasar_activate_network_adb\n'
+   return b''
+  self.assertEqual(marker_paths(collect(run)['adb_options']),['/data/quasar_activate_adb_quasmodrom','/data/quasar_activate_network_adb'])
+ def test_orion_serialno_and_ota_only_without_ssh(self):
+  r=raw('orion');r['cmdline']='androidboot.serialno='+ID;r['adb_options']='/data/quasar_activate_adb_quasmodrom\n/data/quasar_activate_network_adb';r['firmware']='0.379.1.20.4952217272.20261215.86.EXP';r['boot_to_recovery']=''
+  f=summarize(r,'orion',ID);self.assertTrue(f['ssh_ready']);self.assertTrue(f['ota_ready']);self.assertEqual(f['markers'],['/data/quasar_activate_adb_quasmodrom','/data/quasar_activate_network_adb'])
+  r['adb_options']='quasar_activate markers not found';self.assertTrue(summarize(r,'orion',ID)['ota_ready']);self.assertFalse(summarize(r,'orion',ID)['ssh_ready'])
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);p=m.app.coordinator.profiles[HOST];p['experimental_adapter']='orion'
+   originals={'launch.json':b'{"nodes":[{"tasks":[{"arg":["--platformd"]},{"arg":["--updatesd"]}]}]}','ota_script.pub':b'public','device_ota_update.sh':b'#!/bin/sh\nyandex-apply-ota -b 255 "$1"\n'}
+   a=MagicMock()
+   def shell(command,**kw):
+    for name,data in originals.items():
+     if command=='if test -f /system/vendor/quasar/'+name+'; then cat /system/vendor/quasar/'+name+'; fi':return data
+    if 'setup.sh' in command:return b'EXPERIMENTAL_OTA_WRITTEN'
+    return b''
+   a.shell.side_effect=shell
+   with patch.object(m,'confirmed',return_value=(p,f)),patch.object(m,'adb',return_value=a):m.disable_ota(HOST,f['probe_id'],True)
+   calls=[c.args[0] for c in a.shell.call_args_list]
+   self.assertTrue(any('setup.sh' in c for c in calls))
+   self.assertFalse(any('dropbear' in c or 'S99zdropbear' in c or 'reboot' in c for c in calls))
+   script=next((Path(tmp)/'experimental-backups').iterdir())
+   script=(script/'setup.sh').read_text()
+   self.assertIn('EXPERIMENTAL_OTA_WRITTEN',script);self.assertIn('/data/quasar_activate_adb_quasmodrom',script);self.assertIn('chattr +i',script);self.assertIn('mount -o remount,rw /',script)
+   folder=next((Path(tmp)/'experimental-backups').iterdir());self.assertTrue((folder/'ota_script.pub').read_bytes().startswith(b'-----BEGIN RSA PUBLIC KEY-----'))
+   self.assertEqual(m.sessions[HOST]['phase'],'ota_disabled')
+ def test_orion_uses_64bit_musl_ssh_package_with_loader_and_passwd_mount(self):
+  r=raw('orion');r['cmdline']='androidboot.serialno='+ID;r['adb_options']='/data/quasar_activate_adb_quasmodrom\n/data/quasar_activate_network_adb';r['firmware']='0.379.1.20.4952217272.20261215.86.EXP';r['boot_to_recovery']=''
+  facts=summarize(r,'orion',ID);self.assertTrue(facts['ssh_ready'])
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);p=m.app.coordinator.profiles[HOST];p['experimental_adapter']='orion';m.app.configuration=SimpleNamespace(data={'default_ssh':{'key':str(Path(tmp)/'key')}});Path(tmp,'key').write_text('fixture')
+   originals={'launch.json':b'{"nodes":[{"tasks":[{"arg":["--platformd"]},{"arg":["--updatesd"]}]}]}','ota_script.pub':b'public','device_ota_update.sh':b'#!/bin/sh\nyandex-apply-ota -b 255 "$1"\n'}
+   a=MagicMock()
+   def shell(command,**kw):
+    if command=='cat /etc/passwd':return b'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/false\n'
+    for name,data in originals.items():
+     if command=='if test -f /system/vendor/quasar/'+name+'; then cat /system/vendor/quasar/'+name+'; fi':return data
+    if 'ABI_OK' in command:return b'ABI_OK'
+    if 'setup.sh' in command:return b'EXPERIMENTAL_SSH_WRITTEN'
+    if 'dropbearkey -y' in command:return b'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7XUPIi6NmffiiJ9x9FUW/YMv2zR3qYh8Sbd0jQR5xf fixture\n'
+    return b''
+   a.shell.side_effect=shell;d=MagicMock();d.__enter__.return_value=d;d.run.return_value=b'0';k=MagicMock();k.get_name.return_value='ssh-rsa';k.get_base64.return_value='fixture'
+   with patch.object(m,'confirmed',return_value=(p,facts)),patch.object(m,'adb',return_value=a),patch('experimental.paramiko.PKey.from_path',return_value=k),patch('experimental.Device',return_value=d),patch.object(m,'verify_boot') as vb:m.install_ssh(HOST,facts['probe_id'],True)
+   vb.assert_called_once();calls=[c.args[0] for c in a.shell.call_args_list]
+   self.assertTrue(any('ld-musl-aarch64.so.1 --library-path' in c for c in calls));self.assertFalse(any('/data/opt/bin/' in c for c in calls))
+   folder=next((Path(tmp)/'experimental-backups').iterdir())
+   for name in ['dropbear','dropbearkey','ld-musl-aarch64.so.1','libutmps.so.0.1','libskarnet.so.2.15','libz.so.1','S99zdropbear']:
+    self.assertTrue((folder/name).is_file(),name)
+   self.assertEqual((folder/'dropbear').read_bytes()[:4],b'\x7fELF');self.assertTrue((folder/'ota_script.pub').read_bytes().startswith(b'-----BEGIN RSA PUBLIC KEY-----'))
+   self.assertIn(b'root:x:0:0:root:/data/dropbear-pkg:/bin/sh',(folder/'passwd').read_bytes())
+   self.assertIn(b'ld-musl-aarch64.so.1',(folder/'S99zdropbear').read_bytes());self.assertIn(b'mount --bind',(folder/'S99zdropbear').read_bytes())
+   script=(folder/'setup.sh').read_text();self.assertIn('/data/dropbear-pkg/bin/dropbear',script);self.assertIn('libc.musl-aarch64.so.1',script);self.assertIn('/etc/init.d/S99zdropbear',script);self.assertNotIn('/root/.ssh',script);self.assertNotIn('/data/opt/bin',script)
+   self.assertEqual(m.sessions[HOST]['phase'],'rebooting');self.assertTrue(m.sessions[HOST]['expected_ota_key'])
  def test_existing_yandex_noupdate_stub_is_accepted_for_midi_ssh(self):
   stub=b'#!/bin/sh\n# disabled by yandex-noupdate.sh\nlogger -t noupdate "OTA apply blocked" 2>/dev/null\nexit 0\n'
   self.assertTrue(ota_disabled(stub));self.assertFalse(ota_disabled(b'#!/bin/sh\nlogger x\nexit 0\n'));self.assertFalse(ota_disabled(b''))

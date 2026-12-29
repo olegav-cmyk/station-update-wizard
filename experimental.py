@@ -3,6 +3,7 @@ import base64,hashlib,json,os,re,time,urllib.request,urllib.error,uuid
 from pathlib import Path
 import paramiko
 from Crypto.PublicKey import RSA
+from Crypto.Util.asn1 import DerInteger,DerSequence
 from core import ADB,Device,Q,WizardError,require,save,sha,disable_launch
 from model_adapters import MODELS,catalog,collect,summarize
 from root_diagnostics import download_asset,network_failure
@@ -10,6 +11,10 @@ from paths import PACKAGE
 
 def ota_disabled(raw):
  return raw==b'#!/bin/sh\nexit 1\n' or (raw.startswith(b'#!/bin/sh\n') and b'disabled by yandex-noupdate.sh' in raw and raw.rstrip().endswith(b'exit 0'))
+
+def rsa_public_pem(key):
+ body=DerSequence([DerInteger(key.n),DerInteger(key.e)]).encode();encoded=base64.b64encode(body).decode();lines='\n'.join(encoded[i:i+64] for i in range(0,len(encoded),64))
+ return ('-----BEGIN RSA PUBLIC KEY-----\n'+lines+'\n-----END RSA PUBLIC KEY-----\n').encode()
 
 class ExperimentalModels:
  def __init__(self,app):
@@ -98,34 +103,79 @@ class ExperimentalModels:
  def install_ssh(self,host,confirmation,ack):
   from rooting import ASSETS,CATALOG
   p,facts=self.confirmed(host,confirmation,ack);require(facts['ssh_ready'],' '.join(facts['reasons']))
-  a=self.adb(host);folder=self.app.private/'experimental-backups'/uuid.uuid4().hex;folder.mkdir(parents=True);stage='/data/opt/wizard-experimental-'+folder.name
-  paths={'launch':Q+'/launch.json','ota-key':Q+'/ota_script.pub','ota-script':Q+'/device_ota_update.sh','ssh-init':'/etc/init.d/S99zdropbear','authorized':'/root/.ssh/authorized_keys'}
+  orion=facts['adapter']=='orion';a=self.adb(host);folder=self.app.private/'experimental-backups'/uuid.uuid4().hex;folder.mkdir(parents=True);stage='/data/opt/wizard-experimental-'+folder.name
+  ssh_init_asset='orion/S99zdropbear' if orion else 'S99zdropbear.fixed'
+  paths={'launch':Q+'/launch.json','ota-key':Q+'/ota_script.pub','ota-script':Q+'/device_ota_update.sh','ssh-init':'/etc/init.d/S99zdropbear','authorized':'/data/dropbear-pkg/.ssh/authorized_keys' if orion else '/root/.ssh/authorized_keys'}
   originals={}
   for name,path in paths.items():
    data=a.shell('if test -f '+path+'; then cat '+path+'; fi');originals[name]=data;(folder/(name+'.original.PRIVATE')).write_bytes(data)
   require(originals['launch'] and originals['ota-key'] and originals['ota-script'],'Не подтверждён штатный механизм OTA. Изменения не выполнялись.')
-  require(not originals['ssh-init'] or hashlib.sha256(originals['ssh-init']).hexdigest()==sha(ASSETS/'S99zdropbear.fixed'),'Обнаружен другой SSH-hook. Используйте существующий SSH или разберите автозапуск вручную.')
-  require(b'apply_packed_ota' in originals['ota-script'] or b'swupdate' in originals['ota-script'] or ota_disabled(originals['ota-script']),'Неизвестный OTA-applier. SSH/OTA не изменялись.')
-  launch=disable_launch(originals['launch']);blocked=RSA.generate(2048).public_key().export_key()
+  require(not originals['ssh-init'] or hashlib.sha256(originals['ssh-init']).hexdigest()==sha(ASSETS/ssh_init_asset),'Обнаружен другой SSH-hook. Используйте существующий SSH или разберите автозапуск вручную.')
+  require(b'apply_packed_ota' in originals['ota-script'] or b'swupdate' in originals['ota-script'] or b'yandex-apply-ota' in originals['ota-script'] or ota_disabled(originals['ota-script']),'Неизвестный OTA-applier. SSH/OTA не изменялись.')
+  launch=disable_launch(originals['launch']);blocked=rsa_public_pem(RSA.generate(2048))
   config=self.app.configuration.data['default_ssh'];key=Path(os.path.expandvars(os.path.expanduser(config.get('key') or str(self.app.private/'station-client-key'))))
   if not key.is_file():
    key=self.app.private/'station-client-key';paramiko.RSAKey.generate(3072).write_private_key_file(str(key));config['key']=str(key)
   public=paramiko.PKey.from_path(key);line=public.get_name()+' '+public.get_base64()
   existing=originals['authorized'].decode();authorized=existing.rstrip()+'\n' if existing else ''
   if not any(x.split()[:2]==line.split() for x in existing.splitlines()):authorized+=line+' station-wizard\n'
-  payload={'authorized_keys':authorized.encode(),'launch.json':launch,'ota_script.pub':blocked,'device_ota_update.sh':b'#!/bin/sh\nexit 1\n'}
-  for name in ['dropbear','dropbearkey','S99zdropbear.fixed']:
-   require(sha(ASSETS/name)==CATALOG['assets_sha256'][name],'Изменился комплект SSH.');payload[name]=(ASSETS/name).read_bytes()
+  require(sha(ASSETS/ssh_init_asset)==CATALOG['assets_sha256'][ssh_init_asset],'Изменился комплект SSH-hook.')
+  payload={'authorized_keys':authorized.encode(),'launch.json':launch,'ota_script.pub':blocked,'device_ota_update.sh':b'#!/bin/sh\nexit 1\n','S99zdropbear':(ASSETS/ssh_init_asset).read_bytes()}
+  if orion:
+   raw_passwd=a.shell('cat /etc/passwd').decode(errors='replace').splitlines();found=False;lines=[]
+   for row in raw_passwd:
+    parts=row.split(':')
+    if len(parts)>=7 and parts[0]=='root':parts[5]='/data/dropbear-pkg';found=True
+    lines.append(':'.join(parts))
+   require(found,'В /etc/passwd не найден root. Установка отменена.')
+   payload['passwd']=('\n'.join(lines)+'\n').encode()
+   for rel in ['dropbear','dropbearkey','ld-musl-aarch64.so.1','libutmps.so.0.1','libskarnet.so.2.15','libz.so.1']:
+    require(sha(ASSETS/'orion'/rel)==CATALOG['assets_sha256']['orion/'+rel],'Изменился комплект Orion SSH: '+rel);payload[rel]=(ASSETS/'orion'/rel).read_bytes()
+  else:
+   for name in ['dropbear','dropbearkey']:
+    require(sha(ASSETS/name)==CATALOG['assets_sha256'][name],'Изменился комплект SSH.');payload[name]=(ASSETS/name).read_bytes()
   save(folder/'manifest.PRIVATE.json',{'facts':facts,'stage':stage,'original_sha256':{n:hashlib.sha256(v).hexdigest() for n,v in originals.items()},'payload_sha256':{n:hashlib.sha256(v).hexdigest() for n,v in payload.items()}})
   for name in ['dropbear','dropbearkey']:
-   current=a.shell('if test -f /data/opt/bin/'+name+'; then sha256sum /data/opt/bin/'+name+'; fi').decode().split()
+   dest=('/data/dropbear-pkg/bin/' if orion else '/data/opt/bin/')+name;current=a.shell('if test -f '+dest+'; then sha256sum '+dest+'; fi').decode().split()
    require(not current or current[0]==hashlib.sha256(payload[name]).hexdigest(),'Установлен другой '+name+'. Автоматическая замена запрещена.')
   a.shell('umask 077; mkdir -p '+stage)
   for name,data in payload.items():(folder/name).write_bytes(data);a.put(folder/name,stage+'/'+name)
-  require(b'ABI_OK' in a.shell('set -eu; chmod 755 '+stage+'/dropbear '+stage+'/dropbearkey; '+stage+'/dropbearkey -t ed25519 -f '+stage+'/abi-test.key >/dev/null 2>&1; '+stage+'/dropbear -h 2>&1 | grep -F Dropbear >/dev/null; echo ABI_OK'),'Комплектный Dropbear не запускается с этим ABI. Система не менялась.')
+  if orion:
+   abi='set -eu; chmod 755 '+stage+'/dropbear '+stage+'/dropbearkey '+stage+'/ld-musl-aarch64.so.1; ln -sf ld-musl-aarch64.so.1 '+stage+'/libc.musl-aarch64.so.1; '+stage+'/ld-musl-aarch64.so.1 --library-path '+stage+' '+stage+'/dropbearkey -t ed25519 -f '+stage+'/abi-test.key >/dev/null 2>&1; '+stage+'/ld-musl-aarch64.so.1 --library-path '+stage+' '+stage+'/dropbear -h 2>&1 | grep -F Dropbear >/dev/null; echo ABI_OK'
+  else:
+   abi='set -eu; chmod 755 '+stage+'/dropbear '+stage+'/dropbearkey; '+stage+'/dropbearkey -t ed25519 -f '+stage+'/abi-test.key >/dev/null 2>&1; '+stage+'/dropbear -h 2>&1 | grep -F Dropbear >/dev/null; echo ABI_OK'
+  require(b'ABI_OK' in a.shell(abi),'Комплектный Dropbear не запускается с этим ABI. Система не менялась.')
   guards='\n'.join('test "$(sha256sum '+path+' | cut -d " " -f 1)" = '+hashlib.sha256(originals[name]).hexdigest() for name,path in paths.items() if originals[name])
   marker_commands='\n'.join('test -e '+m+' || touch '+m+'; chattr +i '+m for m in facts['markers'])
-  script=f'''set -eu
+  if orion:
+   script=f'''set -eu
+test "$(id -u)" = 0
+test "$(cat /proc/sys/kernel/random/boot_id)" = {facts['boot_id']}
+test "$(cat {Q}/version_full)" = {facts['firmware']}
+{guards}
+trap 'sync; mount -o remount,ro / || true' EXIT
+mkdir -p /data/quasar /data/dropbear-pkg/bin /data/dropbear-pkg/lib /data/dropbear-pkg/etc /data/dropbear-pkg/.ssh
+chmod 700 /data/dropbear-pkg/.ssh
+{marker_commands}
+cp {stage}/dropbear /data/dropbear-pkg/bin/dropbear; chmod 755 /data/dropbear-pkg/bin/dropbear
+cp {stage}/dropbearkey /data/dropbear-pkg/bin/dropbearkey; chmod 755 /data/dropbear-pkg/bin/dropbearkey
+cp {stage}/ld-musl-aarch64.so.1 /data/dropbear-pkg/lib/ld-musl-aarch64.so.1; chmod 755 /data/dropbear-pkg/lib/ld-musl-aarch64.so.1
+ln -sf ld-musl-aarch64.so.1 /data/dropbear-pkg/lib/libc.musl-aarch64.so.1
+for lib in libutmps.so.0.1 libskarnet.so.2.15 libz.so.1; do cp {stage}/$lib /data/dropbear-pkg/lib/$lib; chmod 755 /data/dropbear-pkg/lib/$lib; done
+cp {stage}/passwd /data/dropbear-pkg/etc/passwd; chmod 644 /data/dropbear-pkg/etc/passwd
+cp {stage}/authorized_keys /data/dropbear-pkg/.ssh/authorized_keys; chmod 600 /data/dropbear-pkg/.ssh/authorized_keys
+if test ! -s /data/dropbear-pkg/etc/hk_ed25519; then /data/dropbear-pkg/lib/ld-musl-aarch64.so.1 --library-path /data/dropbear-pkg/lib /data/dropbear-pkg/bin/dropbearkey -t ed25519 -f /data/dropbear-pkg/etc/hk_ed25519; fi
+mount -o remount,rw /
+cp {stage}/S99zdropbear /etc/init.d/S99zdropbear; chmod 755 /etc/init.d/S99zdropbear
+cp {stage}/launch.json {Q}/launch.json
+cp {stage}/ota_script.pub {Q}/ota_script.pub
+cp {stage}/device_ota_update.sh {Q}/device_ota_update.sh; chmod 755 {Q}/device_ota_update.sh
+sync; mount -o remount,ro / || true
+/etc/init.d/S99zdropbear start
+echo EXPERIMENTAL_SSH_WRITTEN
+'''
+  else:
+   script=f'''set -eu
 test "$(id -u)" = 0
 test "$(cat /proc/sys/kernel/random/boot_id)" = {facts['boot_id']}
 test "$(cat {Q}/version_full)" = {facts['firmware']}
@@ -140,7 +190,7 @@ if test ! -s /data/opt/etc/dropbear/hk_ed25519; then /data/opt/bin/dropbearkey -
 mount -o remount,rw /
 mkdir -p /root/.ssh; chmod 700 /root/.ssh
 cp {stage}/authorized_keys /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys
-cp {stage}/S99zdropbear.fixed /etc/init.d/S99zdropbear; chmod 755 /etc/init.d/S99zdropbear
+cp {stage}/S99zdropbear /etc/init.d/S99zdropbear; chmod 755 /etc/init.d/S99zdropbear
 cp {stage}/launch.json {Q}/launch.json
 cp {stage}/ota_script.pub {Q}/ota_script.pub
 cp {stage}/device_ota_update.sh {Q}/device_ota_update.sh; chmod 755 {Q}/device_ota_update.sh
@@ -151,13 +201,52 @@ echo EXPERIMENTAL_SSH_WRITTEN
   (folder/'setup.sh').write_text(script,encoding='utf-8',newline='\n');a.put(folder/'setup.sh',stage+'/setup.sh')
   self.set(host,phase='writing',message='Закрепление SSH и блокировка OTA. Оригиналы и SHA-256 сохранены на ПК.')
   require(b'EXPERIMENTAL_SSH_WRITTEN' in a.shell('sh '+stage+'/setup.sh',timeout=90),'Изменения требуют проверки; сохранены оригиналы на ПК.')
-  output=a.shell('/data/opt/bin/dropbearkey -y -f /data/opt/etc/dropbear/hk_ed25519').decode();host_line=next((x for x in output.splitlines() if x.startswith('ssh-ed25519 ')),'');require(host_line,'Не получен host key через проверенный Root ADB.')
+  if orion:output=a.shell('/data/dropbear-pkg/lib/ld-musl-aarch64.so.1 --library-path /data/dropbear-pkg/lib /data/dropbear-pkg/bin/dropbearkey -y -f /data/dropbear-pkg/etc/hk_ed25519').decode()
+  else:output=a.shell('/data/opt/bin/dropbearkey -y -f /data/opt/etc/dropbear/hk_ed25519').decode()
+  host_line=next((x for x in output.splitlines() if x.startswith('ssh-ed25519 ')),'');require(host_line,'Не получен host key через проверенный Root ADB.')
   alias='station-'+facts['device_id'];known=self.app.private/'station-known_hosts';keys=paramiko.HostKeys(str(known)) if known.is_file() else paramiko.HostKeys();hostkey=paramiko.Ed25519Key(data=base64.b64decode(host_line.split()[1]))
   require(not keys.lookup(alias) or keys.lookup(alias).get('ssh-ed25519')==hostkey,'SSH host key изменился. Старая привязка сохранена; проверьте сброс и ключ отдельно.')
   keys.add(alias,'ssh-ed25519',hostkey);keys.save(str(known));p.update(key=str(key),known_hosts=str(known),alias=alias,port=2222,username='root');self.app.coordinator.profile(p)
   with Device(p) as d:require(d.run('id -u').strip()==b'0','Новый SSH не подтвердил Root.')
   self.set(host,phase='rebooting',expected_boot_id=facts['boot_id'],expected_ota_key=hashlib.sha256(blocked).hexdigest(),message='SSH подключён по ключу. Контрольная перезагрузка; питание не отключать.')
   a.shell('sync; reboot',timeout=15);self.verify_boot(host,wait=True)
+ def disable_ota(self,host,confirmation,ack):
+  p,facts=self.confirmed(host,confirmation,ack);require(facts.get('ota_ready'),'Нужен подтверждённый Root с постоянным корнем ext4/ubifs в RO.')
+  a=self.adb(host);folder=self.app.private/'experimental-backups'/uuid.uuid4().hex;folder.mkdir(parents=True);stage='/data/opt/wizard-ota-'+folder.name
+  paths={'launch':Q+'/launch.json','ota-key':Q+'/ota_script.pub','ota-script':Q+'/device_ota_update.sh'};originals={}
+  for name,path in paths.items():
+   data=a.shell('if test -f '+path+'; then cat '+path+'; fi');originals[name]=data;(folder/(name+'.original.PRIVATE')).write_bytes(data)
+  require(originals['launch'] and originals['ota-key'] and originals['ota-script'],'Не подтверждён штатный механизм OTA. Изменения не выполнялись.')
+  require(b'apply_packed_ota' in originals['ota-script'] or b'swupdate' in originals['ota-script'] or b'yandex-apply-ota' in originals['ota-script'] or ota_disabled(originals['ota-script']),'Неизвестный OTA-applier. OTA не изменялась.')
+  launch=disable_launch(originals['launch']);blocked=rsa_public_pem(RSA.generate(2048));stub=b'#!/bin/sh\nexit 1\n'
+  payload={'launch.json':launch,'ota_script.pub':blocked,'device_ota_update.sh':stub}
+  save(folder/'manifest.PRIVATE.json',{'facts':facts,'stage':stage,'original_sha256':{n:hashlib.sha256(v).hexdigest() for n,v in originals.items()},'payload_sha256':{n:hashlib.sha256(v).hexdigest() for n,v in payload.items()}})
+  a.shell('umask 077; mkdir -p '+stage)
+  for name,data in payload.items():(folder/name).write_bytes(data);a.put(folder/name,stage+'/'+name)
+  guards='\n'.join('test "$(sha256sum '+path+' | cut -d " " -f 1)" = '+hashlib.sha256(originals[name]).hexdigest() for name,path in paths.items())
+  markers='\n'.join('test -e '+m+' || touch '+m+'; chattr +i '+m for m in facts['markers']) or ':'
+  script=f'''set -eu
+test "$(id -u)" = 0
+test "$(cat /proc/sys/kernel/random/boot_id)" = {facts['boot_id']}
+test "$(cat {Q}/version_full)" = {facts['firmware']}
+{guards}
+trap 'sync; mount -o remount,ro / || true' EXIT
+{markers}
+mount -o remount,rw /
+cp {stage}/launch.json {Q}/launch.json
+cp {stage}/ota_script.pub {Q}/ota_script.pub
+cp {stage}/device_ota_update.sh {Q}/device_ota_update.sh; chmod 755 {Q}/device_ota_update.sh
+sync; mount -o remount,ro / || true
+grep -q -- '--updatesd' {Q}/launch.json && exit 1
+cmp -s {stage}/launch.json {Q}/launch.json
+cmp -s {stage}/ota_script.pub {Q}/ota_script.pub
+cmp -s {stage}/device_ota_update.sh {Q}/device_ota_update.sh
+echo EXPERIMENTAL_OTA_WRITTEN
+'''
+  (folder/'setup.sh').write_text(script,encoding='utf-8',newline='\n');a.put(folder/'setup.sh',stage+'/setup.sh')
+  self.set(host,phase='writing_ota',message='Отключение OTA без установки SSH. Оригиналы и SHA-256 сохранены на ПК.')
+  require(b'EXPERIMENTAL_OTA_WRITTEN' in a.shell('sh '+stage+'/setup.sh',timeout=90),'Изменения требуют проверки; сохранены оригиналы на ПК.')
+  self.set(host,phase='ota_disabled',message='OTA отключена без SSH.'+(' Маркеры ADB защищены chattr +i.' if facts['markers'] else ' Маркеры ADB не изменялись.')+' Перезагрузите колонку и проверьте ADB.')
  def verify_boot(self,host,wait=False):
   p=self.target(host,True);s=self.sessions.get(host,{})
   require(s.get('expected_boot_id'),'Нет подготовленной контрольной перезагрузки.')

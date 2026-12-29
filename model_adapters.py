@@ -10,7 +10,7 @@ MODELS={
  'plum':dict(name='Лайт 2',ids=[],dt=['yandex,station-lite2','yandex,plum'],route='ca',doc='start/retail-ca.md',note='Factory → проверка system/UBI → добавление AAA в собственный CA → обычная загрузка → SSH. Системный образ целиком не записывается.'),
  'bergamot':dict(name='Мини 3',ids=['YNDX-00027'],dt=['yandex,bergamot','yandex,bergamot-evt1'],route='ca',doc='start/retail-ca-mini3.md',note='Нужен сохранившийся factory в RAM. CA, маркеры и Wi-Fi проверяются до возврата в retail. Обновлённый retail вместо factory не принимается.'),
  'pickle':dict(name='Мини 3 Про',ids=['YNDX-00652'],dt=['yandex,pickle','yandex,pickle-evt'],route='dns',doc='devices/station-mini3-pro.md',note='Factory-12: подтверждён ручной порядок SSH по ключу (.8) и DNS-root (.22). На .50 постоянного root нет; мастер не принимает RAM/overlay-корень.'),
- 'orion':dict(name='Станция 3',ids=[],dt=['yandex,orion','yandex,orion-pvt'],route='external-dns',doc='devices/station-3.md',note='DNS-метод работает только с готовым сервером разблокировки; свой TLS-сервер колонка не принимает. После внешнего Root ADB мастер проверит систему и закрепит SSH.'),
+ 'orion':dict(name='Станция 3',ids=[],dt=['yandex,orion','yandex,orion-pvt'],route='external-dns',doc='devices/station-3.md',note='DNS-метод работает только с готовым сервером разблокировки; свой TLS-сервер колонка не принимает. После внешнего Root ADB мастер проверит систему, отключит OTA и закрепит 64-битный musl-SSH из Alpine-комплекта через loader и bind-mount /etc/passwd. Доступно отдельное отключение OTA без SSH.'),
  'mango':dict(dt_models=['Yandex Station Mango DVT'],bridge_arch='armv7l',name='Стрит',ids=[],dt=['yandex,station-mango','yandex,mango'],route='dns',doc='devices/station-street.md',note='DNS-метод подтверждён. 32-битное ядро: используется комплектный ARM32 Dropbear и отдельная сборка Bridge ARMv7 после ABI-проверки. Голос требует испытания.'),
  'saturn':dict(name='Умный хаб',ids=[],dt=['yandex,saturn'],route='dns',doc='devices/yandex-hub.md',note='Нет динамика и микрофонов. Возможна проверка доступа и SSH, голосовые помощники не предлагаются.',voice=False),
  'max':dict(name='Макс / Макс Zigbee',ids=['YNDX-0008','YNDX-00052'],dt=[],android=['yandexstation_2','yandexstation_2_zigbee'],route='android-dns',doc='start/adb-max.md',note='Android TV: локальный сервер включает только сетевой ADB (uid 2000). Root требует отдельный kernel-эксплойт для точной сборки; постоянного root, SSH и Bridge в мастере нет.'),
@@ -34,7 +34,7 @@ def identity(cmdline,adapter=None):
  # Cucumber retail uses serialno instead of deviceid. Explicit deviceid remains
  # authoritative; never use a serial number to bypass a mismatching deviceid.
  values={key:re.findall(r'(?:^|\s)androidboot\.'+key+r'=([^\s]*)',cmdline) for key in ['deviceid','serialno']}
- key='deviceid' if values['deviceid'] else 'serialno' if adapter=='cucumber' else 'deviceid'
+ key='deviceid' if values['deviceid'] else 'serialno' if adapter in ['cucumber','orion'] else 'deviceid'
  found=values[key]
  return found[0] if len(found)==1 and re.fullmatch(r'[A-Za-z0-9_-]{4,80}',found[0]) else ''
 
@@ -65,7 +65,7 @@ def summarize(raw,selected,expected_id):
  if model['route']=='ca' and 'factory-' in raw['firmware']:reasons.append('В factory сначала выполните CA-маршрут и загрузите retail; SSH устанавливается в обычную систему.')
  if raw.get('boot_to_recovery') not in ['0','']:reasons.append('Подтверждён режим recovery: закрепление SSH в нём не выполняется.')
  require(re.fullmatch(r'[0-9a-fA-F-]{8,80}',raw.get('boot_id','')),'Не прочитан идентификатор загрузки; запись не разрешается.')
- fw=raw['firmware'];facts={'adapter':selected,'device_id':device_id,'firmware':fw,'architecture':raw.get('architecture'),'root':raw.get('uid')=='0','android':bool(raw.get('android')),'mount':mount,'markers':markers,'ssh_ready':not reasons,'reasons':reasons,'voice':model.get('voice',True),'ca_ready':model['route']=='ca' and raw.get('uid')=='0' and not raw.get('android') and mount.get('type') in ['ramfs','rootfs','tmpfs','ubifs','ext4'] and 'factory-' in fw,'boot_id':raw.get('boot_id',''),'checked_at':time.time()}
+ fw=raw['firmware'];ota_ready=raw.get('uid')=='0' and not raw.get('android') and durable and raw.get('boot_to_recovery') in ['0',''];facts={'adapter':selected,'device_id':device_id,'firmware':fw,'architecture':raw.get('architecture'),'root':raw.get('uid')=='0','android':bool(raw.get('android')),'mount':mount,'markers':markers,'ssh_ready':not reasons,'ota_ready':ota_ready,'reasons':reasons,'voice':model.get('voice',True),'ca_ready':model['route']=='ca' and raw.get('uid')=='0' and not raw.get('android') and mount.get('type') in ['ramfs','rootfs','tmpfs','ubifs','ext4'] and 'factory-' in fw,'boot_id':raw.get('boot_id',''),'checked_at':time.time()}
  facts['probe_id']=hashlib.sha256(json.dumps({k:v for k,v in facts.items() if k not in ['checked_at']},sort_keys=True).encode()).hexdigest()
  return facts
 
@@ -76,7 +76,7 @@ def collect(run):
  if not fw and android:fw=run('getprop ro.build.display.id').decode().strip()
  try:device_type=json.loads(read('/system/vendor/quasar/quasar.cfg')).get('deviceType','')
  except (ValueError,AttributeError):device_type=''
- return {'device_model':read('/proc/device-tree/model').strip('\x00'),'device_type':device_type if isinstance(device_type,str) else '', 'uid':run('id -u').decode().strip(),'compatible':read('/proc/device-tree/compatible'),'android':android,'firmware':fw,'cmdline':read('/proc/cmdline'),'architecture':run('uname -m').decode().strip(),'mounts':read('/proc/mounts'),'resolved_root':run('readlink -f /dev/root 2>/dev/null || true').decode().strip(),'rcs':'/etc/init.d/rcS' in read('/etc/inittab'),'adb_options':read('/system/vendor/quasar/adb_options.inc')+'\n'+read('/system/vendor/quasar/activate_adb.sh'),'boot_id':read('/proc/sys/kernel/random/boot_id'),'boot_to_recovery':run('if command -v fw_printenv >/dev/null 2>&1; then fw_printenv -n boot_to_recovery 2>/dev/null || true; fi').decode().strip()}
+ return {'device_model':read('/proc/device-tree/model').strip('\x00'),'device_type':device_type if isinstance(device_type,str) else '', 'uid':run('id -u').decode().strip(),'compatible':read('/proc/device-tree/compatible'),'android':android,'firmware':fw,'cmdline':read('/proc/cmdline'),'architecture':run('uname -m').decode().strip(),'mounts':read('/proc/mounts'),'resolved_root':run('readlink -f /dev/root 2>/dev/null || true').decode().strip(),'rcs':'/etc/init.d/rcS' in read('/etc/inittab'),'adb_options':read('/system/vendor/quasar/adb_options.inc')+'\n'+read('/system/vendor/quasar/activate_adb.sh')+'\n'+run('for p in /data/quasar/activate_adb_quasmodrom /data/quasar/activate_network_adb /data/quasar_activate_adb_quasmodrom /data/quasar_activate_network_adb; do test -e "$p" && echo "$p"; done').decode(errors='replace').strip(),'boot_id':read('/proc/sys/kernel/random/boot_id'),'boot_to_recovery':run('if command -v fw_printenv >/dev/null 2>&1; then fw_printenv -n boot_to_recovery 2>/dev/null || true; fi').decode().strip()}
 
 def application_identity(device):
  from core import MODELS as STABLE,require

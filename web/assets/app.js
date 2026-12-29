@@ -231,6 +231,7 @@ function renderExperimental(d){
  if(facts.ca_ready)box.append(btn('Подготовить CA: чтение и копия на ПК',()=>action('experimental-ca-prepare',{host:selectedHost}),state.busy));
  if(plan.id){box.append(btn('Применить подготовленный CA',()=>action('experimental-ca-apply',{host:selectedHost,confirmation:plan.id,ack:ack.checked}),state.busy||!checked||plan.applied));if(plan.applied)box.append(btn('Вернуть исходный CA',()=>action('experimental-ca-restore',{host:selectedHost,confirmation:plan.id,ack:ack.checked}),state.busy||!checked),btn('Загрузить обычную прошивку и перезагрузить',()=>action('experimental-ca-boot',{host:selectedHost,confirmation:plan.id,ack:ack.checked}),state.busy||!checked));}
  box.append(btn('Закрепить SSH и отключить OTA',()=>action('experimental-ssh',{host:selectedHost,confirmation:facts.probe_id,ack:ack.checked}),state.busy||!checked||!facts.ssh_ready));
+ if(key==='orion')box.append(btn('Отключить OTA без SSH',()=>action('experimental-ota-off',{host:selectedHost,confirmation:facts.probe_id,ack:ack.checked}),state.busy||!checked||!facts.ota_ready));
  if(key==='station1'){
   if(facts.boot_sha256)box.append(el('p','boot SHA-256: '+facts.boot_sha256+' · '+(facts.root_ready?'root boot активен':facts.stock_boot?'исходный boot совпадает':'неизвестный boot — запись запрещена'),'small'));
   box.append(btn('Записать root boot Станции 1',()=>action('experimental-root-boot',{host:selectedHost,confirmation:facts.probe_id,ack:ack.checked}),state.busy||!checked||!facts.stock_boot||!facts.su_root||facts.root_ready));

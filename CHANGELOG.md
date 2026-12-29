@@ -497,3 +497,34 @@
   Аппаратная проверка Oppo Find N6 и полный цикл прошивки в этой версии не
   повторялись; снижение MTU — экспериментальная мера, требующая проверки на
   проблемном телефоне.
+
+## 0.9.15 — 29 декабря 2026
+
+- Станция 3 (Orion PVT) в экспериментальном каталоге: подтверждение ID допускает
+  `androidboot.serialno` (при отсутствии `androidboot.deviceid`), маркеры ADB
+  читаются и из `adb_options.inc`/`activate_adb.sh`, и по фактическому наличию
+  известных файлов `/data/quasar_activate_*`.
+- Принимается оригинальный `device_ota_update.sh` Orion с `yandex-apply-ota`;
+  новый публичный ключ OTA пишется в формате `BEGIN RSA PUBLIC KEY` (PKCS#1),
+  как штатный `ota_script.pub`.
+- Новая кнопка «Отключить OTA без SSH»: сохраняет оригиналы `launch.json`,
+  `ota_script.pub` и `device_ota_update.sh` на ПК, убирает `--updatesd`,
+  подменяет ключ и applier, при обнаружении маркеров защищает их `chattr +i`,
+  проверяет записанные файлы на устройстве и не устанавливает Dropbear и не
+  перезагружает колонку.
+- Для SSH Ориона добавлен отдельный 64-битный комплект Alpine Linux v3.24
+  (`vendor/root/orion`): dropbear 2026.95-r0, dropbearkey, musl 1.2.6-r3,
+  utmps-libs 0.1.3.3-r0, skalibs-libs 2.15.0.0-r0, zlib 1.4-r0. Запуск через
+  `/data/dropbear-pkg/lib/ld-musl-aarch64.so.1 --library-path`,
+  `/etc/passwd` с `HOME=/data/dropbear-pkg` через bind-mount, только ключ
+  (`-s`), порт 2222, `/etc/init.d/S99zdropbear`. Комплектные 32-битные Dropbear
+  для Ориона не используются. Перед записью проверяется `dropbear -h` и
+  `dropbearkey` через loader; после перезагрузки — SSH, Root, модель, RO и OTA.
+- Уведомления и лицензии Alpine-компонентов: `vendor/root/ORION-SSH-NOTICE.md`,
+  `THIRD_PARTY_NOTICES.md`, `vendor/root/NOTICE.md`; SHA-256 файлов закреплены в
+  `vendor/root/manifest.json`, файлы включены в `PUBLIC_FILES.json`.
+- Проверки: 589 Python-тестов, 325 проверок интерфейса, `compileall` — OK.
+  Бинарники Orion-комплекта проверены запуском через loader на aarch64-станции
+  Mini 2 (`dropbear -h`, `dropbearkey -t ed25519`, `dropbearkey -y`). На живой
+  Станции 3 установка SSH/OTA-off в 0.9.15 не запускалась; bind-mount и
+  автозапуск требуют аппаратной проверки тестером.

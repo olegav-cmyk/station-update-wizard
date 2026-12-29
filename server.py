@@ -293,6 +293,7 @@ class Application:
             elif action=='phone-home-check':self.phone.home_check(host,b.get('home_host',''));self.notice=self.phone.sessions[host]['message']
             elif action=='phone-recover':self.phone.recover(host);self.notice=self.phone.sessions[host]['message']
             elif action=='experimental-ssh':self.experimental.install_ssh(host,b.get('confirmation'),b.get('ack'));self.notice='Экспериментальная установка SSH завершена.'
+            elif action=='experimental-ota-off':self.experimental.disable_ota(host,b.get('confirmation'),b.get('ack'));self.notice='OTA отключена без установки SSH. Перезагрузите колонку и проверьте ADB.'
             elif action=='experimental-root-boot':
                 from android_root import install
                 install(self.experimental,host,b.get('confirmation'),b.get('ack'));self.notice='Root boot Станции 1 записан и проверен после перезагрузки.'

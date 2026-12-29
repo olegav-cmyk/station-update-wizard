@@ -4,7 +4,14 @@
   "assets_sha256": {
     "dropbear": "374be9f85dabfab4d1f649d553f45e6238973e272b447fd2d81c2ab24a654db2",
     "dropbearkey": "86dee7ca66376f9ff463dd3d455e8f248239becdeb46ea8f71886ef1eaa4d3e7",
-    "S99zdropbear.fixed": "3f914694fa3cdbb8c32e0d774d81e0bfa8bc8b418eee1cf0ea55d3c9cada2083"
+    "S99zdropbear.fixed": "3f914694fa3cdbb8c32e0d774d81e0bfa8bc8b418eee1cf0ea55d3c9cada2083",
+    "orion/dropbear": "77f8ab4d7e5ee13c9620626d22374785888f08f6ef094cf150375415afe06f7a",
+    "orion/dropbearkey": "1c4688a3cb7a2d6a9a31a89d5d4c7cf9f97818b07d5eac8f99378f4c8883dc09",
+    "orion/ld-musl-aarch64.so.1": "53282acc2be8a08a9fdcf880334bf35bbfd0a13862b7f3616be3919fcda11793",
+    "orion/libutmps.so.0.1": "fe256f6d8e64b0066ec894d3468c75037ac03efac7eefbc543657170bc720b39",
+    "orion/libskarnet.so.2.15": "9b5381360196885b0119e2388dcbac6767551754575003448c56d6c75f133423",
+    "orion/libz.so.1": "0ad1835b2abd14d0297d4ef0694460bc06ed964478a166a698c10608b2b2abbb",
+    "orion/S99zdropbear": "3ed548c2787031b8034c7c6da42ba933124b2c2476249d7095839dc1612ace2a"
   },
   "models": {
     "yandexmini_2": {
