@@ -32,11 +32,11 @@ function Suspend-IcsLease {
         $old=Get-Content -LiteralPath $script:icsLeasePath -Raw | ConvertFrom-Json
         if ($old.phase -ne 'restored') { throw 'Restore previous ICS lease first' }
     }
-    $svc=Get-CimInstance Win32_Service -Filter "Name='SharedAccess'" -ErrorAction Stop
+    $svc=Get-CimInstance Win32_Service -Filter "Name='SharedAccess'" -ErrorAction SilentlyContinue
     $endpoints=@(Get-NetUDPEndpoint -LocalPort 53,67 -ErrorAction SilentlyContinue)
-    # Only stop a running SharedAccess which demonstrably owns UDP 53/67.
-    if ($svc.State -ne 'Running' -or $svc.ProcessId -le 0 -or !($endpoints | Where-Object {$_.OwningProcess -eq $svc.ProcessId})) {
-        throw 'SharedAccess no longer owns UDP 53/67. Repeat port diagnostics.'
+    # Only stop a running SharedAccess which demonstrably owns UDP 53/67. If it is absent or inactive, there is nothing to stop.
+    if (!$svc -or $svc.State -ne 'Running' -or $svc.ProcessId -le 0 -or !($endpoints | Where-Object {$_.OwningProcess -eq $svc.ProcessId})) {
+        return
     }
     $script:icsLease=[ordered]@{phase='pending';originally_running=$true;owner_pid=$PID}
     Save-IcsLease 'pending'

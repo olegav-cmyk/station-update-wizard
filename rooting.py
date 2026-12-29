@@ -46,18 +46,21 @@ def download_image(dest,platform,model,host='',event=None):
 
 class RootManager:
     def __init__(self,app):
-        self.app=app;self.sessions={}
+        self.app=app;self.sessions={};self.loaded_observed={}
         for path in sorted((app.private/'root').glob('*/session.json')):
             try:
                 s=json.loads(path.read_text(encoding='utf-8'));state=path.parent/'observed.json'
                 if state.exists() and json.loads(state.read_text(encoding='utf-8')).get('listening'):s['phase']='running'
                 self.sessions[s['host']]=s
+                try:self.loaded_observed[s['host']]=(state,state.stat().st_mtime_ns)
+                except OSError:pass
             except (ValueError,KeyError):continue
     def public(self):
         result={}
         for host,s in self.sessions.items():
             item={k:v for k,v in s.items() if k in ['phase','message','platform','version','lan_ip','manual_dns','session_id','approved_factory','transport']}
             state=Path(s['directory'])/'observed.json'
+            stale=state.exists() and getattr(self,'loaded_observed',{}).get(host)==(state,state.stat().st_mtime_ns)
             if state.exists():
                 try:
                     observed=json.loads(state.read_text(encoding='utf-8'))
@@ -71,6 +74,7 @@ class RootManager:
                     if previous.get('key')!=key or time.monotonic()-previous.get('at',0)>3:
                         previous={'key':key,'at':time.monotonic(),'health':assess(observed,s['lan_ip'],state.stat().st_mtime),'adb_available':reachable(host,5555)};cache[host]=previous;self.health_cache=cache
                     item.update({k:v for k,v in observed.items() if k!='heartbeat'});item.update(previous['health']);item['adb_available']=previous['adb_available'];item['helper_current']=observed.get('helper_revision')==HELPER_REVISION
+                    if stale:item.pop('ics_conflict',None);item.pop('port_conflicts',None)
                     if previous['health'].get('process_dead'):s['phase']='stopped';item['phase']='stopped'
                     if observed.get('listening') is False and s.get('phase')=='running':s['phase']='stopped';item['phase']='stopped'
                     if s.get('approved_factory') and item.get('listening') and not observed.get('streaming'):item['message']='Передача проверенного образа разрешена. Дождитесь загрузки новой системы и затем закрепите SSH.'

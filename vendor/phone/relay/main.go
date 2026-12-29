@@ -70,8 +70,28 @@ type Gate struct {
 
 var outputMu sync.Mutex
 var fileMu sync.Mutex
+var diagMu sync.Mutex
 
 func event(v any) { outputMu.Lock(); defer outputMu.Unlock(); _ = json.NewEncoder(os.Stdout).Encode(v) }
+func diagLine(kind string, fields map[string]any) []byte {
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	fields["diag"] = kind
+	fields["ts"] = time.Now().UTC().Format(time.RFC3339Nano)
+	b, e := json.Marshal(fields)
+	if e != nil {
+		return nil
+	}
+	return b
+}
+func diag(kind string, fields map[string]any) {
+	if b := diagLine(kind, fields); b != nil {
+		diagMu.Lock()
+		_, _ = os.Stderr.Write(append(b, '\n'))
+		diagMu.Unlock()
+	}
+}
 func load(path string, v any) bool {
 	b, e := os.ReadFile(path)
 	return e == nil && len(b) < 65536 && json.Unmarshal(b, v) == nil
@@ -108,17 +128,20 @@ func publicIPv4(s string) bool {
 }
 
 type Relay struct {
-	cfg         Config
-	stream      net.Conn
-	writeMu     sync.Mutex
-	mu          sync.Mutex
-	clients     []Client
-	pinned      string
-	upstream    bool
-	last        time.Time
-	connections map[uint32]net.Conn
-	pending     map[uint32]chan bool
-	next        atomic.Uint32
+	cfg           Config
+	stream        net.Conn
+	writeMu       sync.Mutex
+	mu            sync.Mutex
+	clients       []Client
+	pinned        string
+	upstream      bool
+	last          time.Time
+	peerDiag      string
+	upstreamDiag  bool
+	upstreamSeen  bool
+	connections   map[uint32]net.Conn
+	pending       map[uint32]chan bool
+	next          atomic.Uint32
 }
 
 func (r *Relay) send(v Message) error {
@@ -176,18 +199,33 @@ func (r *Relay) control(m Message) {
 		g := r.gate()
 		save(r.cfg.GatePath, g)
 		event(map[string]any{"type": "peer", "admitted": g.Admitted, "count": len(m.Clients), "mac": g.Mac, "ip": g.IP})
+		key := g.Mac + "|" + strconv.Itoa(len(m.Clients)) + "|" + strconv.FormatBool(g.Admitted) + "|" + strconv.FormatBool(g.Upstream)
+		r.mu.Lock()
+		changed := r.peerDiag != key
+		r.peerDiag = key
+		r.mu.Unlock()
+		if changed {
+			diag("peer", map[string]any{"count": len(m.Clients), "admitted": g.Admitted, "upstream": g.Upstream, "mac": g.Mac, "ip": g.IP})
+		}
 	case "upstream":
 		r.mu.Lock()
 		r.upstream = m.OK
 		r.last = time.Now()
+		changed := !r.upstreamSeen || r.upstreamDiag != m.OK
+		r.upstreamDiag = m.OK
+		r.upstreamSeen = true
 		r.mu.Unlock()
 		event(map[string]any{"type": "upstream", "ok": m.OK})
+		if changed {
+			diag("upstream", map[string]any{"ok": m.OK})
+		}
 	case "heartbeat":
 		r.mu.Lock()
 		r.last = time.Now()
 		r.mu.Unlock()
 	case "status":
 		event(map[string]any{"type": "status", "name": m.Name, "value": m.Value})
+		diag("phone_status", map[string]any{"name": m.Name, "value": m.Value})
 	case "opened":
 		r.mu.Lock()
 		ch := r.pending[m.ID]
@@ -347,6 +385,7 @@ func (r *Relay) dns(b []byte) []byte {
 				}
 			} else {
 				binary.BigEndian.PutUint16(answer[2:4], 0x8182)
+				diag("dns_lookup_failed", map[string]any{"name": name, "error": e.Error()})
 			}
 		}
 	}
@@ -360,6 +399,9 @@ func (r *Relay) dns(b []byte) []byte {
 			}
 		}
 		binary.BigEndian.PutUint16(answer[6:8], uint16(count))
+		if count == 0 {
+			diag("dns_no_ipv4", map[string]any{"name": name})
+		}
 	}
 	if proof {
 		event(map[string]any{"type": "proof_dns"})
@@ -373,6 +415,17 @@ func copyBoth(a, b net.Conn) {
 	go func() { io.Copy(a, b); done <- struct{}{} }()
 	go func() { io.Copy(b, a); done <- struct{}{} }()
 	<-done
+}
+func copyBothStats(client, server net.Conn) (int64, int64) {
+	var sent, received atomic.Int64
+	done := make(chan struct{}, 2)
+	go func() { n, _ := io.Copy(server, client); sent.Store(n); done <- struct{}{} }()
+	go func() { n, _ := io.Copy(client, server); received.Store(n); done <- struct{}{} }()
+	<-done
+	client.Close()
+	server.Close()
+	<-done
+	return sent.Load(), received.Load()
 }
 func (r *Relay) tcp(c net.Conn, id stack.TransportEndpointID) {
 	defer c.Close()
@@ -415,6 +468,7 @@ func (r *Relay) tcp(c net.Conn, id stack.TransportEndpointID) {
 	if ip == "10.254.254.2" && (port == 80 || port == 443) {
 		g := r.gate()
 		if !g.Admitted {
+			diag("root_denied", map[string]any{"port": port, "reason": "not_admitted", "upstream": g.Upstream})
 			return
 		}
 		rt := r.root()
@@ -423,29 +477,49 @@ func (r *Relay) tcp(c net.Conn, id stack.TransportEndpointID) {
 			p = rt.HTTPS
 		}
 		if p == 0 {
+			diag("root_unavailable", map[string]any{"port": port, "reason": "no_listener"})
 			return
 		}
 		upstream, e = net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", __itoa(p)), 4*time.Second)
 		if e != nil {
+			diag("root_dial_failed", map[string]any{"port": port, "local_port": p, "error": e.Error()})
 			return
 		}
 		prefix, _ := json.Marshal(map[string]string{"token": rt.Token, "epoch": g.Epoch})
 		if binary.Write(upstream, binary.BigEndian, uint16(len(prefix))) != nil {
 			upstream.Close()
+			diag("root_ingress_failed", map[string]any{"port": port, "reason": "prefix_write"})
 			return
 		}
 		if _, e = upstream.Write(prefix); e != nil {
 			upstream.Close()
+			diag("root_ingress_failed", map[string]any{"port": port, "reason": "prefix_write", "error": e.Error()})
 			return
 		}
 	} else {
-		if !r.gate().Admitted || !publicIPv4(ip) || (port != 80 && port != 443) {
+		g := r.gate()
+		if !g.Admitted {
+			diag("public_denied", map[string]any{"ip": ip, "port": port, "reason": "not_admitted", "upstream": g.Upstream})
 			return
 		}
+		if !publicIPv4(ip) {
+			diag("public_denied", map[string]any{"ip": ip, "port": port, "reason": "non_public"})
+			return
+		}
+		if port != 80 && port != 443 {
+			diag("public_denied", map[string]any{"ip": ip, "port": port, "reason": "port"})
+			return
+		}
+		start := time.Now()
 		upstream, e = net.DialTimeout("tcp4", net.JoinHostPort(ip, __itoa(int(port))), 7*time.Second)
 		if e != nil {
+			diag("public_dial_failed", map[string]any{"ip": ip, "port": port, "error": e.Error(), "ms": time.Since(start).Milliseconds()})
 			return
 		}
+		diag("public_connected", map[string]any{"ip": ip, "port": port, "ms": time.Since(start).Milliseconds()})
+		sent, received := copyBothStats(c, upstream)
+		diag("public_closed", map[string]any{"ip": ip, "port": port, "ms": time.Since(start).Milliseconds(), "client_bytes": sent, "server_bytes": received})
+		return
 	}
 	copyBoth(c, upstream)
 }
@@ -456,6 +530,7 @@ func (r *Relay) forwardTCP(q *tcp.ForwarderRequest, sem chan struct{}) {
 	select {
 	case sem <- struct{}{}:
 	default:
+		diag("tcp_busy", map[string]any{"ip": id.LocalAddress.String(), "port": id.LocalPort})
 		q.Complete(true)
 		return
 	}
@@ -478,6 +553,8 @@ func main() {
 	if !load(*file, &cfg) || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(cfg.Token) || !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(cfg.SessionID) || (cfg.ExpectedMac != "" && !macPattern.MatchString(strings.ToLower(cfg.ExpectedMac))) || cfg.GatePath == "" || cfg.StopPath == "" {
 		os.Exit(2)
 	}
+	diag("relay_start", map[string]any{"pinned_mac": cfg.ExpectedMac != "", "pid": os.Getpid()})
+	defer diag("relay_stop", nil)
 	r := &Relay{cfg: cfg, pinned: strings.ToLower(cfg.ExpectedMac), connections: map[uint32]net.Conn{}, pending: map[uint32]chan bool{}}
 	listener, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
@@ -513,6 +590,7 @@ func main() {
 	}
 	stream.SetReadDeadline(time.Time{})
 	event(map[string]any{"type": "usb_connected"})
+	diag("usb_connected", nil)
 	s := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol}})
 	defer s.Close()
 	endpoint := channel.New(256, 1500, "")

@@ -35,6 +35,18 @@ class IcsTests(unittest.TestCase):
     def test_corrupt_lease_is_not_authority_to_start_services(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp)/'ics-lease.json').write_text('partial');self.assertEqual(lease_status(tmp),{})
+    def test_restart_hides_stale_ics_conflict_until_fresh_observation(self):
+        from rooting import RootManager
+        with tempfile.TemporaryDirectory() as tmp:
+            private=Path(tmp);folder=private/'root'/'session';folder.mkdir(parents=True);host='192.168.1.20'
+            (folder/'session.json').write_text(json.dumps({'host':host,'directory':str(folder),'phase':'prepared','platform':'yandexmini_2','version':CATALOG['models']['yandexmini_2']['version'],'lan_ip':'192.168.1.5'}),encoding='utf-8')
+            observed=folder/'observed.json';payload={'pid':999999,'listening':False,'error_type':'OSError','ics_conflict':True,'port_conflicts':[{'protocol':'UDP','port':53,'ics':True}]}
+            observed.write_text(json.dumps(payload),encoding='utf-8')
+            with patch('rooting.assess',return_value={'process_dead':False}),patch('rooting.reachable',return_value=False):
+                manager=RootManager(SimpleNamespace(private=private))
+                stale=manager.public()[host];self.assertNotIn('ics_conflict',stale);self.assertNotIn('port_conflicts',stale)
+                observed.write_text(json.dumps(payload),encoding='utf-8');stamp=observed.stat().st_mtime_ns+1_000_000_000;os.utime(observed,ns=(stamp,stamp))
+                fresh=manager.public()[host];self.assertTrue(fresh['ics_conflict']);self.assertEqual(fresh['port_conflicts'],payload['port_conflicts'])
     def test_service_refusal_exposes_numeric_code_but_no_private_exception(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp)/'launcher-error.json').write_text('\ufeff'+json.dumps({'stage':'ics-stop','error_code':5,'exception':'PRIVATE_FIXTURE'}),encoding='utf-8')
@@ -99,7 +111,7 @@ class PowerShellIcsTests(unittest.TestCase):
             script="""[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
 $ErrorActionPreference='Stop'
 $global:svcState='Running';$global:owner=4111;$global:stops=0;$global:starts=0
-function Get-CimInstance { [pscustomobject]@{State=$global:svcState;ProcessId=4111} }
+function Get-CimInstance { if($global:mode -eq 'no-service'){ return $null }; [pscustomobject]@{State=$global:svcState;ProcessId=4111} }
 function Get-NetUDPEndpoint { [pscustomobject]@{OwningProcess=$global:owner} }
 function Get-Service {
  $s=[pscustomobject]@{Status=$global:svcState}
@@ -134,9 +146,11 @@ $lease=if(Test-Path -LiteralPath $script:icsLeasePath){Get-Content -LiteralPath 
     def test_start_failure_retains_recovery_marker(self):
         r=self.scenario('restore-fails');self.assertEqual((r['state'],r['phase']),('Stopped','restore_failed'))
     def test_unknown_owner_is_never_stopped(self):
-        r=self.scenario('other-owner');self.assertEqual((r['stops'],r['starts']),(0,0));self.assertTrue(r['failed'])
+        r=self.scenario('other-owner');self.assertEqual((r['stops'],r['starts']),(0,0));self.assertFalse(r['failed']);self.assertIsNone(r['phase'])
+    def test_missing_ics_service_is_not_an_error(self):
+        r=self.scenario('no-service');self.assertEqual((r['stops'],r['starts']),(0,0));self.assertFalse(r['failed']);self.assertIsNone(r['phase'])
     def test_previously_stopped_service_is_never_started(self):
-        r=self.scenario('initially-stopped');self.assertEqual((r['state'],r['stops'],r['starts']),('Stopped',0,0))
+        r=self.scenario('initially-stopped');self.assertEqual((r['state'],r['stops'],r['starts']),('Stopped',0,0));self.assertFalse(r['failed'])
     def test_foreign_lease_is_not_restored_by_failed_stop(self):
         r=self.scenario('foreign-lease');self.assertEqual((r['stops'],r['starts'],r['phase']),(0,0,'stopped'))
 

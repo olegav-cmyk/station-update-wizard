@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -165,5 +166,54 @@ func TestNTPUsesClientOrigin(t *testing.T) {
 	}
 	if ntpAnswer(req[:10]) != nil {
 		t.Fatal("Short SNTP accepted")
+	}
+}
+func TestDiagnosticLineIsJSONWithTimestamp(t *testing.T) {
+	b := diagLine("public_dial_failed", map[string]any{"ip": "8.8.8.8", "port": 443, "error": "timeout"})
+	var value map[string]any
+	if json.Unmarshal(b, &value) != nil {
+		t.Fatal("Diagnostic line is not JSON")
+	}
+	if value["diag"] != "public_dial_failed" || value["ts"] == nil || value["error"] != "timeout" {
+		t.Fatalf("Unexpected diagnostic payload: %s", b)
+	}
+}
+func TestCopyBothStatsCountsBothDirections(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		backend, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer backend.Close()
+		data := make([]byte, 4)
+		if _, err = io.ReadFull(backend, data); err != nil {
+			return
+		}
+		_, _ = backend.Write([]byte("pong!"))
+	}()
+	backend, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, peer := net.Pipe()
+	done := make(chan [2]int64, 1)
+	go func() {
+		sent, received := copyBothStats(local, backend)
+		done <- [2]int64{sent, received}
+	}()
+	go func() { _, _ = peer.Write([]byte("ping")) }()
+	reply := make([]byte, 5)
+	if _, err = io.ReadFull(peer, reply); err != nil {
+		t.Fatal(err)
+	}
+	peer.Close()
+	counts := <-done
+	if string(reply) != "pong!" || counts[0] != 4 || counts[1] != 5 {
+		t.Fatalf("Unexpected relay stats: reply=%q counts=%v", reply, counts)
 	}
 }

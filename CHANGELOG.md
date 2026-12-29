@@ -452,3 +452,23 @@
   `prepared` без ошибок.
 - Проверка обновлений и загрузка `.369` в EXE теперь работают; исправления
   0.9.10–0.9.11 сохранены.
+
+## 0.9.13 — 29 декабря 2026
+
+- В USB-ретранслятор (`vendor/phone/relay/main.go`, пересобраны amd64/arm64,
+  `vendor/phone/manifest.json` v5) добавлена диагностика в stderr →
+  `phone\<сеанс>\relay.PRIVATE.log` JSON-строками с полем `diag`: `relay_start`,
+  `usb_connected`, `upstream`, `peer`, `phone_status`, ошибки DNS
+  (`dns_lookup_failed`, `dns_no_ipv4`), отказы и ошибки публичного трафика
+  (`public_denied`, `public_dial_failed`, `public_connected`, `public_closed` с
+  длительностью и байтами в обе стороны), локальные ошибки (`root_denied`,
+  `root_unavailable`, `root_dial_failed`) и `tcp_busy`. Добавлены Go-тесты
+  диагностической строки и подсчёта трафика.
+- `RootManager` запоминает mtime `observed.json` при загрузке и не показывает
+  устаревшие `ics_conflict`/`port_conflicts` из старого файла после перезапуска
+  мастера; свежий результат новой ошибки отображается как раньше.
+- `Suspend-IcsLease` в `root-ics.ps1` считает отсутствие активной `SharedAccess`
+  или владения портами UDP 53/67 не ошибкой, а поводом продолжить запуск без
+  остановки службы. Незавершённый прежний lease по-прежнему требует восстановления.
+- Тесты: Go-тесты ретранслятора, 585 Python-тестов, 324 проверки интерфейса.
+  EXE и ZIP пересобраны; проверены автономный запуск EXE и живой мастер.
