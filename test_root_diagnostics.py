@@ -143,6 +143,26 @@ class RootDiagnosticsTests(unittest.TestCase):
             text=(Path(tmp)/'diagnostics/root-operation.PRIVATE.log').read_text(encoding='utf-8');self.assertIn('root-stop',text);self.assertIn('validate_host',text)
             self.assertEqual(json.loads((Path(tmp)/'station-operations.json').read_text())[host]['error'],app.error)
 
+    def test_initial_check_explains_stopped_server_unrecognized_and_denied_requests(self):
+        import threading
+        from server import Application
+        with tempfile.TemporaryDirectory() as tmp:
+            host='172.16.1.11';app=object.__new__(Application)
+            app.private=Path(tmp);app.coordinator=SimpleNamespace(profiles={});app.providers=SimpleNamespace(sessions={});app.settings={}
+            app.mutex=threading.RLock();app.tracked_host=host;app.station_operations={host:{'status':'running'}};app.error='';app.refresh=Mock()
+            app.initial_setup=SimpleNamespace(public=lambda:{host:{'prepared':False,'done':False,'factory':'','install_reason':'Повторите подготовку в шаге 1, чтобы обновить локальный сервер.'}})
+            app.rooting=SimpleNamespace(public=lambda:{host:{'last_station_request':10,'last_denied_request':11}})
+            app.work({'action':'initial-check','host':host})
+            self.assertIn('Локальный сервер подготовки не готов',app.error);self.assertIn('обновить локальный сервер',app.error);self.assertNotIn('Запрос станции пока не получен',app.error)
+            app.initial_setup=SimpleNamespace(public=lambda:{host:{'prepared':True,'done':False,'factory':''}})
+            app.error='';app.work({'action':'initial-check','host':host});self.assertIn('запрос заводской прошивки не опознан',app.error)
+            app.rooting=SimpleNamespace(public=lambda:{host:{'last_denied_request':11}})
+            app.error='';app.work({'action':'initial-check','host':host});self.assertIn('отклонил',app.error)
+            app.rooting=SimpleNamespace(public=lambda:{host:{}})
+            app.error='';app.work({'action':'initial-check','host':host});self.assertIn('Запрос станции пока не получен',app.error)
+            app.initial_setup=SimpleNamespace(public=lambda:{host:{'prepared':True,'done':False,'factory':'factory-3'}})
+            app.error='';app.work({'action':'initial-check','host':host});self.assertEqual(app.error,'');self.assertIn('Запрос выбранной станции получен',app.notice)
+
     def test_root_operation_log_failure_keeps_original_error_available(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(Path,'open',side_effect=PermissionError('fixture')):
             self.assertEqual(record_operation_failure(tmp,WizardError('original'),'root-stop'),'')

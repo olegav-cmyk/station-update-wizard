@@ -27,6 +27,14 @@ def request_policy(session,client,path):
     if parsed.path.startswith('/ota/') and not session.get('approved_factory'):return 'deny'
     return 'allow'
 
+def publish_state(path,lock,state,data):
+    """Keep runtime status in memory when Windows briefly locks observed.json."""
+    with lock:
+        state.update(merge_observed(state,data));state.pop('state_save_error',None)
+        try:save(path,state)
+        except OSError as error:state['state_save_error']=type(error).__name__
+        return state
+
 def check_ports(publish,dhcp=False):
     for port,kind in [(53,socket.SOCK_DGRAM),(80,socket.SOCK_STREAM),(443,socket.SOCK_STREAM)]+([(67,socket.SOCK_DGRAM)] if dhcp else []):
         publish(startup_stage='проверка привязки порта',startup_port=port,startup_protocol='UDP' if kind==socket.SOCK_DGRAM else 'TCP')
@@ -36,9 +44,7 @@ def run(path):
     path=Path(path);session=json.loads(path.read_text(encoding='utf-8'));validate_host(session['station_ip']);validate_host(session['lan_ip'],'этого ПК');from model_adapters import MODELS as EXPERIMENTAL
     require(session['platform'] in (EXPERIMENTAL if session.get('mode')=='adb-only' else CATALOG['models']),'Неизвестная модель Root.')
     kit=Path(session['kit']);root=path.parent;lock=threading.RLock();state={'factory':'','streaming':False,'listening':False,'message':'Запуск стенда','helper_revision':HELPER_REVISION,'dhcp_requested':bool(session.get('target_dhcp')),'heartbeat':time.time()}
-    def publish(**data):
-        with lock:
-            state.update(merge_observed(state,data));save(root/'observed.json',state)
+    def publish(**data):publish_state(root/'observed.json',lock,state,data)
     publish(startup_stage='загрузка проверенных файлов сервера')
     helper=root/'lite-kit-oauth.py';require(sha(helper)==CATALOG['oauth_sha256'],'Изменился OAuth-посредник.')
     spec=importlib.util.spec_from_file_location('pinned_root_oauth',helper);oauth=importlib.util.module_from_spec(spec);spec.loader.exec_module(oauth)
@@ -49,7 +55,9 @@ def run(path):
             try:current=json.loads(path.read_text(encoding='utf-8'))
             except Exception:self._send_json(b'{"error":"configuration_unavailable"}',code=503);return
             decision=request_policy(current,self.client_address[0],self.path)
-            if decision=='deny':self._send_json(b'{"error":"not_selected"}',code=403);return
+            if decision=='deny':
+                publish(last_denied_request=time.time())
+                self._send_json(b'{"error":"not_selected"}',code=403);return
             publish(last_station_request=time.time())
             q=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             if decision=='observe':

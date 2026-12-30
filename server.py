@@ -279,7 +279,14 @@ class Application:
             elif action=='initial-check':
                 self.refresh([host])
                 setup=self.initial_setup.public().get(host,{})
-                require(setup.get('done') or setup.get('prepared') and setup.get('factory'),'Запрос станции пока не получен. Проверьте подготовку в шаге 1. Если авторизация в приложении уже прошла, переподключите Wi-Fi и повторите проверку без нового сброса.')
+                if not (setup.get('done') or setup.get('prepared') and setup.get('factory')):
+                    root=self.rooting.public().get(host,{})
+                    if not setup.get('prepared'):
+                        reason=setup.get('install_reason') or 'Повторите подготовку в шаге 1.'
+                        raise WizardError(('Запрос станции получен, но локальный сервер подготовки не готов. ' if setup.get('factory') else 'Локальный сервер подготовки не готов. ')+reason)
+                    if root.get('last_station_request'):raise WizardError('Запросы станции доходят до локального сервера, но запрос заводской прошивки не опознан. Проверьте IP, платформу и идентификатор станции в карточке и повторите проверку без нового сброса.')
+                    if root.get('last_denied_request'):raise WizardError('Локальный сервер получал запросы, но отклонил их: адрес, платформа или идентификатор не совпали с выбранной станцией. Проверьте DNS и данные карточки, затем повторите проверку.')
+                    require(False,'Запрос станции пока не получен. Проверьте подготовку в шаге 1. Если авторизация в приложении уже прошла, переподключите Wi-Fi и повторите проверку без нового сброса.')
                 self.notice='Запрос выбранной станции получен. Можно перейти к шагу 3.' if not setup.get('done') else 'Root и SSH уже работают. Можно перейти к обновлению или установке программ.'
             elif action=='experimental-probe':self.experimental.probe(host);self.notice='Проверка экспериментальной модели завершена.'
             elif action=='experimental-prepare':

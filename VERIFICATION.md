@@ -482,3 +482,19 @@ UI-проверка строки автообновления. На живой �
 `experimental-probes/*.PRIVATE.json` без `TypeError`. Ошибка 0.9.21 возникала после
 подтверждения ADB (снимок сохранялся как JSON с bytes) и блокировала закрепление
 SSH; на живой Станции 3 исправление не проверялось.
+
+## Устойчивость стенда Root к блокировке observed.json и диагностика проверки подключения (0.9.23)
+
+Пройдено 602 Python-теста, 344 проверки интерфейса, `python -m compileall` без
+ошибок. `root_server.publish_state` при ошибке записи `observed.json` сохраняет
+новое состояние в памяти (`state_save_error`) и не выбрасывает исключение:
+запрос станции получает ответ, `factory`/`last_station_request` не теряются, а
+следующая удачная запись (heartbeat или следующий запрос) сохраняет всё
+состояние. Ранее `PermissionError` в обработчике обрывал соединение до ответа, а
+в потоке heartbeat через `thread_error` останавливал весь стенд (`stop.request`).
+Добавлены `test_runtime_state_write_lock_preserves_request_and_never_kills_server`
+и `test_initial_check_explains_stopped_server_unrecognized_and_denied_requests`.
+`initial-check` теперь различает остановленный/устаревший сервер, неопознанный
+запрос заводской прошивки, отклонённые запросы (`last_denied_request`) и прежний
+случай «запрос станции пока не получен». На живой Мини 2 без часов не
+проверялось — требуется подтверждение тестера.

@@ -34,6 +34,17 @@ class AtomicStateTests(unittest.TestCase):
                 try:core.save(p,{'new':True})
                 except Exception as error:errors.append(error)
             thread=threading.Thread(target=write);thread.start();time.sleep(.06);self.assertTrue(thread.is_alive());k.CloseHandle(handle);thread.join(3);self.assertFalse(thread.is_alive());self.assertFalse(errors);self.assertEqual(json.loads(p.read_text()),{'new':True})
+    def test_runtime_state_write_lock_preserves_request_and_never_kills_server(self):
+        import root_server
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'observed.json';lock=threading.RLock();state={'factory':''}
+            with patch('root_server.save',side_effect=PermissionError(13,'busy')):
+                root_server.publish_state(path,lock,state,{'last_station_request':1})
+                root_server.publish_state(path,lock,state,{'factory':'factory-3'})
+            self.assertEqual(state['factory'],'factory-3');self.assertEqual(state['state_save_error'],'PermissionError');self.assertFalse(path.exists())
+            root_server.publish_state(path,lock,state,{'heartbeat':2})
+            saved=json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(saved['factory'],'factory-3');self.assertEqual(saved['heartbeat'],2);self.assertNotIn('state_save_error',saved)
     def test_runtime_status_lock_does_not_kill_phone_root_listener(self):
         with patch('phone_root.save',side_effect=PermissionError(13,'busy')),patch('builtins.print'):
             self.assertFalse(phone_root.write_status('fixture',{},optional=True))
