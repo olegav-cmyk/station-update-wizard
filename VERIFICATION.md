@@ -459,3 +459,18 @@ DeepSeek/Gemini с резервной копией `api.before.PRIVATE.json`, с
 Локальный ADB-сервер Макса/Стрита, CA-маршруты Лайт 2/Мини 3, SSH Пикля/Ориона и
 экспериментальные модели на аппаратуре не испытывались. Основной маршрут Мини 2 и
 Станции 2 остаётся подтверждённым владельцем ранее.
+
+## Распознавание OTA, отключённой сторонним инструментом (0.9.21)
+
+Пройдено 599 Python-тестов и 344 проверки интерфейса; `python -m compileall` без
+ошибок. `model_adapters.summarize` получает `ota_blocked` при отсутствии
+`--updatesd` в `launch.json` или при известной заглушке `device_ota_update.sh`
+(`exit 1` мастера или `disabled by yandex-noupdate.sh`); пустой/непрочитанный
+`launch.json` не считается отключением. `inventory.probe` по ADB без SSH читает
+`launch.json` и заполняет `ota_blocked`, поэтому карточка показывает
+«Автообновление — Выключено»; в блоке экспериментальной модели выводится
+«Автообновление: выключено». Проверки: `test_summarize_detects_ota_disabled_by_external_script`,
+`test_collect_reads_ota_files_for_probe`, `test_adb_probe_reports_externally_disabled_ota`,
+UI-проверка строки автообновления. На живой Станции 3 (Orion) не проверялось;
+маркеры ADB и готовность SSH по-прежнему проверяются отдельно.
+

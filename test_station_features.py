@@ -59,6 +59,29 @@ class InventoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t,patch.object(inventory,'Device',side_effect=core.WizardError('no access')),patch.object(inventory,'check_offer'):
             d=inventory.probe('192.168.1.20',{}, {'host':'192.168.1.20'},'',t)
             self.assertIsNone(d['root']);self.assertFalse(d['ssh_connected']);self.assertTrue(d['diagnostic_notes'])
+    def test_adb_probe_reports_externally_disabled_ota(self):
+        class FakeADB:
+            serial='fixture'
+            def __init__(self,path,host):pass
+            def call(self,*args,**kwargs):return b''
+            def shell(self,command,timeout=35):
+                if command=='id -u':return b'0'
+                if 'version_full' in command:return b'0.379.1.20.4952217272.20261215.86.EXP'
+                if '/proc/device-tree/compatible' in command:return b'yandex,orion\x00'
+                if '/launch.json' in command:return b'{"nodes":[{"tasks":[{"arg":["--platformd"]}]}]}'
+                return b''
+        with tempfile.TemporaryDirectory() as t:
+            adb=Path(t,'adb.exe');adb.write_bytes(b'')
+            with patch.object(inventory,'ADB',FakeADB),patch.object(inventory,'check_offer'),patch.object(inventory.socket,'create_connection',side_effect=OSError):
+                self.assertTrue(inventory.probe('192.168.1.20',{},None,str(adb),t)['ota_blocked'])
+        class EnabledADB(FakeADB):
+            def shell(self,command,timeout=35):
+                if '/launch.json' in command:return b'{"nodes":[{"tasks":[{"arg":["--updatesd"]}]}]}'
+                return FakeADB.shell(self,command,timeout)
+        with tempfile.TemporaryDirectory() as t:
+            adb=Path(t,'adb.exe');adb.write_bytes(b'')
+            with patch.object(inventory,'ADB',EnabledADB),patch.object(inventory,'check_offer'),patch.object(inventory.socket,'create_connection',side_effect=OSError):
+                self.assertFalse(inventory.probe('192.168.1.20',{},None,str(adb),t)['ota_blocked'])
     def test_provider_detection_distinguishes_installed_and_authorized(self):
         cfg={'routing':{'rules':[{'name':'ask_chat'},{'name':'ask_expert'}]}}
         result=inventory.credentials_summary(cfg,{}, {'cookies':[{'Name':'Session_id'}]}, {})

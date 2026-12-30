@@ -5,12 +5,9 @@ import paramiko
 from Crypto.PublicKey import RSA
 from Crypto.Util.asn1 import DerInteger,DerSequence
 from core import ADB,Device,Q,WizardError,require,save,sha,disable_launch
-from model_adapters import MODELS,catalog,collect,summarize
+from model_adapters import MODELS,catalog,collect,ota_disabled,summarize
 from root_diagnostics import download_asset,network_failure
 from paths import PACKAGE
-
-def ota_disabled(raw):
- return raw==b'#!/bin/sh\nexit 1\n' or (raw.startswith(b'#!/bin/sh\n') and b'disabled by yandex-noupdate.sh' in raw and raw.rstrip().endswith(b'exit 0'))
 
 def rsa_public_pem(key):
  body=DerSequence([DerInteger(key.n),DerInteger(key.e)]).encode();encoded=base64.b64encode(body).decode();lines='\n'.join(encoded[i:i+64] for i in range(0,len(encoded),64))
@@ -310,4 +307,4 @@ echo EXPERIMENTAL_OTA_WRITTEN
  def report(self,host):
   p=self.target(host);s=self.sessions.get(host,{});f=s.get('facts',{});d=self.app.coordinator.devices.get(host,{})
   # Construct an allowlisted report, never redact arbitrary private logs by regex.
-  return {'schema':1,'wizard':json.loads((PACKAGE/'manifest.json').read_text(encoding='utf-8'))['version'],'community':'Испытатели Алисы AI','adapter':p['experimental_adapter'],'source':next(x['source'] for x in catalog() if x['key']==p['experimental_adapter']),'phase':s.get('phase'),'facts':{k:f.get(k) for k in ['adapter','firmware','architecture','root','android','compatible_tokens','markers','ssh_ready','reasons','voice','ca_ready']},'root_filesystem':{k:f.get('mount',{}).get(k) for k in ['type','readonly']},'inventory':{k:d.get(k) for k in ['firmware','root','ssh_connected','ota_blocked','bridge','programs_verified']},'voice_test':'Тестер дописывает результат: штатная Алиса; каждый помощник; 24×18=432, +10=442; перезагрузка.','privacy':'IP, MAC, device_id, аккаунты, ключи, пароли, сырые журналы и разговоры не включены.'}
+  return {'schema':1,'wizard':json.loads((PACKAGE/'manifest.json').read_text(encoding='utf-8'))['version'],'community':'Испытатели Алисы AI','adapter':p['experimental_adapter'],'source':next(x['source'] for x in catalog() if x['key']==p['experimental_adapter']),'phase':s.get('phase'),'facts':{k:f.get(k) for k in ['adapter','firmware','architecture','root','android','compatible_tokens','markers','ssh_ready','reasons','voice','ca_ready','ota_blocked']},'root_filesystem':{k:f.get('mount',{}).get(k) for k in ['type','readonly']},'inventory':{k:d.get(k) for k in ['firmware','root','ssh_connected','ota_blocked','bridge','programs_verified']},'voice_test':'Тестер дописывает результат: штатная Алиса; каждый помощник; 24×18=432, +10=442; перезагрузка.','privacy':'IP, MAC, device_id, аккаунты, ключи, пароли, сырые журналы и разговоры не включены.'}

@@ -262,6 +262,26 @@ class ManagerTests(unittest.TestCase):
    if command.startswith('for p in /data/quasar'):return b'/data/quasar_activate_adb_quasmodrom\n/data/quasar_activate_network_adb\n'
    return b''
   collected=collect(run);self.assertEqual(marker_paths(collected['marker_files']),['/data/quasar_activate_adb_quasmodrom','/data/quasar_activate_network_adb'])
+ def test_summarize_detects_ota_disabled_by_external_script(self):
+  stub=b'#!/bin/sh\n# disabled by yandex-noupdate.sh\nlogger -t noupdate "OTA apply blocked" 2>/dev/null\nexit 0\n'
+  r=raw('orion');r.update(cmdline='androidboot.serialno='+ID,firmware='0.379.1.20.4952217272.20261215.86.EXP',boot_to_recovery='')
+  r['launch']=b'{"nodes":[{"tasks":[{"arg":["--platformd"]}]}]}';r['ota_script']=stub
+  self.assertTrue(summarize(r,'orion',ID)['ota_blocked'])
+  r['launch']=b'{"nodes":[{"tasks":[{"arg":["--platformd"]}]}]}';r['ota_script']=b'#!/bin/sh\nyandex-apply-ota -b 255 "$1"\n'
+  self.assertTrue(summarize(r,'orion',ID)['ota_blocked'])
+  r['launch']=b'{"nodes":[{"tasks":[{"arg":["--platformd"]},{"arg":["--updatesd"]}]}]}';r['ota_script']=b'#!/bin/sh\nyandex-apply-ota -b 255 "$1"\n'
+  self.assertFalse(summarize(r,'orion',ID)['ota_blocked'])
+  r['launch']=b'';r['ota_script']=b'';self.assertFalse(summarize(r,'orion',ID)['ota_blocked'])
+ def test_collect_reads_ota_files_for_probe(self):
+  from model_adapters import collect
+  seen=[]
+  def run(command,*args,**kwargs):
+   seen.append(command)
+   if command=='if test -r /system/vendor/quasar/launch.json; then cat /system/vendor/quasar/launch.json; fi':return b'{"nodes":[{"tasks":[{"arg":["--platformd"]}]}]}'
+   if command=='if test -r /system/vendor/quasar/device_ota_update.sh; then cat /system/vendor/quasar/device_ota_update.sh; fi':return b'#!/bin/sh\nexit 1\n'
+   return b''
+  collected=collect(run);self.assertEqual(collected['launch'],b'{"nodes":[{"tasks":[{"arg":["--platformd"]}]}]}');self.assertEqual(collected['ota_script'],b'#!/bin/sh\nexit 1\n')
+  f=summarize({**collected,**raw('orion'),'cmdline':'androidboot.serialno='+ID},'orion',ID);self.assertTrue(f['ota_blocked'])
  def test_orion_marker_sources_do_not_conflict(self):
   r=raw('orion');r['cmdline']='androidboot.serialno='+ID;r['firmware']='0.379.1.20.4952217272.20261215.86.EXP';r['boot_to_recovery']=''
   r['adb_options']='/data/quasar/activate_adb_quasmodrom\n/data/quasar/activate_network_adb'

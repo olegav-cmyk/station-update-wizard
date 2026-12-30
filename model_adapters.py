@@ -43,6 +43,9 @@ def marker_paths(text):
  matches=[list(p) for p in pairs if all(x in text for x in p)]
  return matches[0] if len(matches)==1 else []
 
+def ota_disabled(raw):
+ return raw==b'#!/bin/sh\nexit 1\n' or (raw.startswith(b'#!/bin/sh\n') and b'disabled by yandex-noupdate.sh' in raw and raw.rstrip().endswith(b'exit 0'))
+
 def summarize(raw,selected,expected_id):
  from core import require
  require(selected in MODELS,'Выберите экспериментальную модель.')
@@ -54,6 +57,8 @@ def summarize(raw,selected,expected_id):
  device_id=identity(raw.get('cmdline',''),selected);require(device_id and device_id==expected_id,'Идентификатор ADB/SSH не совпал с сохранённой станцией.')
  require(re.fullmatch(r'[A-Za-z0-9_.-]{1,160}',raw.get('firmware','')),'Версия устройства не прочитана.')
  mount=root_mount(raw.get('mounts',''));model=MODELS[selected];markers=marker_paths(raw.get('marker_files','')) or marker_paths(raw.get('adb_options',''))
+ launch=raw.get('launch') or b'';launch=launch if isinstance(launch,bytes) else launch.encode();ota_script=raw.get('ota_script') or b'';ota_script=ota_script if isinstance(ota_script,bytes) else ota_script.encode()
+ ota_blocked=bool((launch and b'--updatesd' not in launch) or ota_disabled(ota_script))
  source=mount.get('source','');durable=mount.get('readonly') is True and ((mount.get('type')=='ubifs' and re.fullmatch(r'(?:ubi[0-9]+:[A-Za-z0-9_-]+|/dev/ubi[0-9]+_[0-9]+)',source)) or (mount.get('type')=='ext4' and re.fullmatch(r'/dev/(?:root|system|mmcblk[0-9]+p[0-9]+)',source))) and not re.search(r'/dev/(?:ram|loop)[0-9]',raw.get('resolved_root',''))
  reasons=[]
  if raw.get('uid')!='0':reasons.append('Нужен фактический UID 0; сетевой порт не доказывает Root.')
@@ -65,7 +70,7 @@ def summarize(raw,selected,expected_id):
  if model['route']=='ca' and 'factory-' in raw['firmware']:reasons.append('В factory сначала выполните CA-маршрут и загрузите retail; SSH устанавливается в обычную систему.')
  if raw.get('boot_to_recovery') not in ['0','']:reasons.append('Подтверждён режим recovery: закрепление SSH в нём не выполняется.')
  require(re.fullmatch(r'[0-9a-fA-F-]{8,80}',raw.get('boot_id','')),'Не прочитан идентификатор загрузки; запись не разрешается.')
- fw=raw['firmware'];ota_ready=raw.get('uid')=='0' and not raw.get('android') and durable and raw.get('boot_to_recovery') in ['0',''];facts={'adapter':selected,'device_id':device_id,'firmware':fw,'architecture':raw.get('architecture'),'root':raw.get('uid')=='0','android':bool(raw.get('android')),'mount':mount,'markers':markers,'ssh_ready':not reasons,'ota_ready':ota_ready,'reasons':reasons,'voice':model.get('voice',True),'ca_ready':model['route']=='ca' and raw.get('uid')=='0' and not raw.get('android') and mount.get('type') in ['ramfs','rootfs','tmpfs','ubifs','ext4'] and 'factory-' in fw,'boot_id':raw.get('boot_id',''),'checked_at':time.time()}
+ fw=raw['firmware'];ota_ready=raw.get('uid')=='0' and not raw.get('android') and durable and raw.get('boot_to_recovery') in ['0',''];facts={'adapter':selected,'device_id':device_id,'firmware':fw,'architecture':raw.get('architecture'),'root':raw.get('uid')=='0','android':bool(raw.get('android')),'mount':mount,'markers':markers,'ssh_ready':not reasons,'ota_ready':ota_ready,'ota_blocked':ota_blocked,'reasons':reasons,'voice':model.get('voice',True),'ca_ready':model['route']=='ca' and raw.get('uid')=='0' and not raw.get('android') and mount.get('type') in ['ramfs','rootfs','tmpfs','ubifs','ext4'] and 'factory-' in fw,'boot_id':raw.get('boot_id',''),'checked_at':time.time()}
  facts['probe_id']=hashlib.sha256(json.dumps({k:v for k,v in facts.items() if k not in ['checked_at']},sort_keys=True).encode()).hexdigest()
  return facts
 
@@ -76,7 +81,7 @@ def collect(run):
  if not fw and android:fw=run('getprop ro.build.display.id').decode().strip()
  try:device_type=json.loads(read('/system/vendor/quasar/quasar.cfg')).get('deviceType','')
  except (ValueError,AttributeError):device_type=''
- return {'device_model':read('/proc/device-tree/model').strip('\x00'),'device_type':device_type if isinstance(device_type,str) else '', 'uid':run('id -u').decode().strip(),'compatible':read('/proc/device-tree/compatible'),'android':android,'firmware':fw,'cmdline':read('/proc/cmdline'),'architecture':run('uname -m').decode().strip(),'mounts':read('/proc/mounts'),'resolved_root':run('readlink -f /dev/root 2>/dev/null || true').decode().strip(),'rcs':'/etc/init.d/rcS' in read('/etc/inittab'),'adb_options':read('/system/vendor/quasar/adb_options.inc')+'\n'+read('/system/vendor/quasar/activate_adb.sh'),'marker_files':run('for p in /data/quasar/activate_adb_quasmodrom /data/quasar/activate_network_adb /data/quasar_activate_adb_quasmodrom /data/quasar_activate_network_adb; do test -e "$p" && echo "$p"; done').decode(errors='replace').strip(),'boot_id':read('/proc/sys/kernel/random/boot_id'),'boot_to_recovery':run('if command -v fw_printenv >/dev/null 2>&1; then fw_printenv -n boot_to_recovery 2>/dev/null || true; fi').decode().strip()}
+ return {'device_model':read('/proc/device-tree/model').strip('\x00'),'device_type':device_type if isinstance(device_type,str) else '', 'uid':run('id -u').decode().strip(),'compatible':read('/proc/device-tree/compatible'),'android':android,'firmware':fw,'cmdline':read('/proc/cmdline'),'architecture':run('uname -m').decode().strip(),'mounts':read('/proc/mounts'),'resolved_root':run('readlink -f /dev/root 2>/dev/null || true').decode().strip(),'rcs':'/etc/init.d/rcS' in read('/etc/inittab'),'adb_options':read('/system/vendor/quasar/adb_options.inc')+'\n'+read('/system/vendor/quasar/activate_adb.sh'),'marker_files':run('for p in /data/quasar/activate_adb_quasmodrom /data/quasar/activate_network_adb /data/quasar_activate_adb_quasmodrom /data/quasar_activate_network_adb; do test -e "$p" && echo "$p"; done').decode(errors='replace').strip(),'launch':run('if test -r /system/vendor/quasar/launch.json; then cat /system/vendor/quasar/launch.json; fi'),'ota_script':run('if test -r /system/vendor/quasar/device_ota_update.sh; then cat /system/vendor/quasar/device_ota_update.sh; fi'),'boot_id':read('/proc/sys/kernel/random/boot_id'),'boot_to_recovery':run('if command -v fw_printenv >/dev/null 2>&1; then fw_printenv -n boot_to_recovery 2>/dev/null || true; fi').decode().strip()}
 
 def application_identity(device):
  from core import MODELS as STABLE,require

@@ -241,6 +241,7 @@ function renderExperimental(d){
  }
  if(!initialWaiting)box.append(btn('Проверить ADB и модель',()=>action('experimental-probe',{host:selectedHost}),state.busy));box.append(btn('Скачать отчёт тестера без секретов',downloadTesterReport,state.busy));
  if(facts.firmware)box.append(el('p','Версия: '+facts.firmware+' · '+facts.architecture+' · Root '+(facts.root?'есть':'нет')+' · корень '+(facts.mount?.type||'не определён'),'small'));
+ if(facts.ota_blocked!==undefined)box.append(el('p','Автообновление: '+(facts.ota_blocked?'выключено':'включено'),'small'));
  for(const reason of facts.reasons||[])box.append(el('p',reason,'small muted'));
  if(plan.id)box.append(el('p','Retail: '+plan.retail_version+'; сертификаты '+plan.certificates_before+' → '+plan.certificates_after+'; SHA-256 нового CA: '+plan.patched_sha256,'small'));
  const label=el('label',undefined,'check'),ack=el('input');ack.type='checkbox';ack.id='experimental-write-ack';ack.checked=checked;ack.onchange=()=>renderExperimental(d);label.append(ack,el('span','Подтверждаю изменения на '+(d.name||selectedHost)+' · '+(facts.firmware||'сначала проверьте версию')+'. '+(key==='station1'?'При записи или возврате boot будет перезагрузка Станции 1.':'При установке SSH или возврате из factory будет перезагрузка.')));box.append(label);

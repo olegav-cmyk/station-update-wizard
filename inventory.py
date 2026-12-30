@@ -150,6 +150,8 @@ def probe(host,hint,profile,adb,private,jobs=None):
                     if info['bridge']:info['additional_programs'].insert(0,{'id':'bridge','name':'Quasar Bridge '+info['bridge']})
                     if info['ssh_installed']:info['additional_programs'].append({'id':'ssh','name':'SSH (Dropbear)'})
                     if '/data/opt/amneziawg/amneziawg-chatgpt-proxy' in flags:info['additional_programs'].append({'id':'amnezia','name':'AmneziaWG'})
+                    launch=a.shell('if test -r '+Q+'/launch.json; then cat '+Q+'/launch.json; fi',timeout=5)
+                    if launch:info['ota_blocked']=b'--updatesd' not in launch
         except Exception:pass
     info['model']=MODEL_NAMES.get(info.get('model_id')) or MODELS.get(info.get('platform'),{}).get('name') or info.get('model') or 'Модель не определена'
     info['thumbnail']=thumbnail(info)
