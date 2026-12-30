@@ -83,6 +83,18 @@ class HealthTests(unittest.TestCase):
             (Path(tmp)/'observed.json').write_text('{"listening":true,"pid":123}')
             with patch('rooting.assess',return_value={'listening':False,'process_dead':True,'message':'DNS still points to PC'}),patch('rooting.reachable',return_value=False):result=m.public()['192.168.1.20']
             self.assertFalse(result['listening']);self.assertEqual(result['phase'],'stopped');self.assertIn('DNS',result['message'])
+    def test_public_tolerates_transient_permission_error_on_observed_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m=object.__new__(RootManager);m.sessions={'192.168.1.20':{'directory':tmp,'lan_ip':'192.168.1.10','phase':'running'}};(Path(tmp)/'observed.json').write_text(json.dumps({'listening':True,'pid':123,'helper_revision':h.HELPER_REVISION}))
+            real=Path.read_text;reads=[0]
+            def read(path,*args,**kwargs):
+                if path.name=='observed.json':
+                    reads[0]+=1
+                    if reads[0]==1:raise PermissionError(13,'locked')
+                return real(path,*args,**kwargs)
+            with patch.object(Path,'read_text',read),patch('rooting.assess',return_value={'listening':True}),patch('rooting.reachable',return_value=False):
+                first=m.public()['192.168.1.20'];second=m.public()['192.168.1.20']
+            self.assertEqual(first['phase'],'running');self.assertTrue(second['listening']);self.assertTrue(second['helper_current'])
     def test_heartbeat_is_not_a_changing_ui_field(self):
         with tempfile.TemporaryDirectory() as tmp:
             m=object.__new__(RootManager);m.sessions={'192.168.1.20':{'directory':tmp,'lan_ip':'192.168.1.10','phase':'running'}}

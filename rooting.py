@@ -50,18 +50,22 @@ class RootManager:
         for path in sorted((app.private/'root').glob('*/session.json')):
             try:
                 s=json.loads(path.read_text(encoding='utf-8'));state=path.parent/'observed.json'
-                if state.exists() and json.loads(state.read_text(encoding='utf-8')).get('listening'):s['phase']='running'
+                try:
+                    if state.exists() and json.loads(state.read_text(encoding='utf-8')).get('listening'):s['phase']='running'
+                except (OSError,ValueError):pass
                 self.sessions[s['host']]=s
                 try:self.loaded_observed[s['host']]=(state,state.stat().st_mtime_ns)
                 except OSError:pass
-            except (ValueError,KeyError):continue
+            except (ValueError,KeyError,OSError):continue
     def public(self):
         result={}
         for host,s in self.sessions.items():
             item={k:v for k,v in s.items() if k in ['phase','message','platform','version','lan_ip','manual_dns','session_id','approved_factory','transport']}
             state=Path(s['directory'])/'observed.json'
-            stale=state.exists() and getattr(self,'loaded_observed',{}).get(host)==(state,state.stat().st_mtime_ns)
-            if state.exists():
+            try:stat=state.stat()
+            except OSError:stat=None
+            stale=stat is not None and getattr(self,'loaded_observed',{}).get(host)==(state,stat.st_mtime_ns)
+            if stat is not None:
                 try:
                     observed=json.loads(state.read_text(encoding='utf-8'))
                     if s.get('transport')=='phone-usb':
@@ -69,16 +73,16 @@ class RootManager:
                         alive=process_alive(observed.get('pid')) is not False
                         item.update({k:v for k,v in observed.items() if k!='heartbeat'});item.update(listening=bool(observed.get('listening') and ready.get('ready') and alive),streaming=bool(observed.get('streaming') and alive),helper_current=observed.get('helper_revision')==HELPER_REVISION,adb_available=phone.adb_available(host) if phone else False)
                         result[host]=item;continue
-                    cache=getattr(self,'health_cache',{});key=(observed.get('pid'),observed.get('listening'),state.stat().st_mtime)
+                    cache=getattr(self,'health_cache',{});key=(observed.get('pid'),observed.get('listening'),stat.st_mtime)
                     previous=cache.get(host,{})
                     if previous.get('key')!=key or time.monotonic()-previous.get('at',0)>3:
-                        previous={'key':key,'at':time.monotonic(),'health':assess(observed,s['lan_ip'],state.stat().st_mtime),'adb_available':reachable(host,5555)};cache[host]=previous;self.health_cache=cache
+                        previous={'key':key,'at':time.monotonic(),'health':assess(observed,s['lan_ip'],stat.st_mtime),'adb_available':reachable(host,5555)};cache[host]=previous;self.health_cache=cache
                     item.update({k:v for k,v in observed.items() if k!='heartbeat'});item.update(previous['health']);item['adb_available']=previous['adb_available'];item['helper_current']=observed.get('helper_revision')==HELPER_REVISION
                     if stale:item.pop('ics_conflict',None);item.pop('port_conflicts',None)
                     if previous['health'].get('process_dead'):s['phase']='stopped';item['phase']='stopped'
                     if observed.get('listening') is False and s.get('phase')=='running':s['phase']='stopped';item['phase']='stopped'
                     if s.get('approved_factory') and item.get('listening') and not observed.get('streaming'):item['message']='Передача проверенного образа разрешена. Дождитесь загрузки новой системы и затем закрепите SSH.'
-                except ValueError:pass
+                except (OSError,ValueError):pass
             item['ics']=lease_status(s['directory'])
             failure=launcher_failure(s['directory'])
             if failure:item['message']=failure
