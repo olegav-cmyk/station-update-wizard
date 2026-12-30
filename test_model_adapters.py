@@ -81,15 +81,16 @@ class ServerPolicyTests(unittest.TestCase):
   for ip,path in [('192.168.1.21','/get_sync_info'),(HOST,'/get_sync_info?device_id=OTHER'),(HOST,'/register?platform=yandexmidi')]:self.assertEqual(request_policy(self.session(),ip,path),'deny')
  def test_selected_sync_is_allowed(self):self.assertEqual(request_policy(self.session(),HOST,'/get_sync_info?device_id='+ID+'&platform=cucumber'),'allow')
  def test_rollback_requires_ack_and_only_selected_station(self):
-  s=dict(station_ip=HOST,device_id=ID,platform='yandexmicro',mode='rollback',version='0.369.1.46.test',rollback_ack=True)
-  url='/check_updates?device_id='+ID+'&platform=yandexmicro&version=0.369.1.50.old'
-  self.assertEqual(request_policy(s,HOST,url),'allow')
-  self.assertEqual(request_policy(s,HOST,'/yandexmicro/ota/0.369.1.46.test.zip'),'allow')
-  self.assertEqual(request_policy(s,HOST,'/yandexmicro/ota/other.zip'),'deny')
-  self.assertEqual(request_policy(s,HOST,'/get_sync_info?device_id='+ID+'&platform=yandexmicro'),'allow')
-  self.assertEqual(request_policy(s,'192.168.1.21',url),'deny')
-  self.assertEqual(request_policy(s,HOST,'/check_updates?device_id=OTHER&platform=yandexmicro&version=x'),'deny')
-  self.assertEqual(request_policy({**s,'rollback_ack':False},HOST,url),'deny')
+  for platform,version in [('yandexmicro','0.369.1.46.test'),('yandexmini','1.305.4.16.test'),('cucumber','0.369.1.46.test')]:
+   s=dict(station_ip=HOST,device_id=ID,platform=platform,mode='rollback',version=version,rollback_ack=True)
+   url='/check_updates?device_id='+ID+'&platform='+platform+'&version='+version.rsplit('.',1)[0]+'.old'
+   self.assertEqual(request_policy(s,HOST,url),'allow')
+   self.assertEqual(request_policy(s,HOST,'/'+platform+'/ota/'+version+'.zip'),'allow')
+   self.assertEqual(request_policy(s,HOST,'/'+platform+'/ota/other.zip'),'deny')
+   self.assertEqual(request_policy(s,HOST,'/get_sync_info?device_id='+ID+'&platform='+platform),'allow')
+   self.assertEqual(request_policy(s,'192.168.1.21',url),'deny')
+   self.assertEqual(request_policy(s,HOST,'/check_updates?device_id=OTHER&platform='+platform+'&version=x'),'deny')
+   self.assertEqual(request_policy({**s,'rollback_ack':False},HOST,url),'deny')
 
 class CATests(unittest.TestCase):
  def test_original_bytes_and_all_certificates_are_preserved(self):
@@ -176,29 +177,36 @@ class ManagerTests(unittest.TestCase):
    adb=Path(tmp)/'adb.exe';adb.touch();m.app.settings['adb']=str(adb);m.app.networks=[{'address':'172.16.1.5'}];m.app.rooting.sessions={};m.app.rooting.start=MagicMock();m.app.router_dns.check=MagicMock();m.app.router_dns.apply=MagicMock()
    with patch('experimental.download_asset') as download,patch('rooting.extract_checked'),patch('experimental.sha',return_value=CATALOG['oauth_sha256']):m.prepare_server(HOST,'172.16.1.5',manual_dns=True)
    self.assertEqual(download.call_count,2);self.assertNotIn('target_dhcp',m.app.rooting.sessions[HOST]);self.assertEqual(m.app.rooting.sessions[HOST]['platform'],'max')
- def test_rollback_requires_ack_and_only_lite1(self):
+ def test_rollback_requires_ack_and_rejects_models_without_image(self):
   with tempfile.TemporaryDirectory() as tmp:
    m=self.manager(tmp);m.app.coordinator.profiles[HOST]['experimental_adapter']='yandexmicro'
    with patch('experimental.download_asset') as download,self.assertRaisesRegex(WizardError,'кирпич'):m.prepare_rollback(HOST,'172.16.1.5',manual_dns=True,ack=False)
    download.assert_not_called()
-   m.app.coordinator.profiles[HOST]['experimental_adapter']='cucumber'
-   with patch('experimental.download_asset') as download,self.assertRaisesRegex(WizardError,'Лайт 1'):m.prepare_rollback(HOST,'172.16.1.5',manual_dns=True,ack=True)
+   m.app.coordinator.profiles[HOST]['experimental_adapter']='plum'
+   with patch('experimental.download_asset') as download,self.assertRaisesRegex(WizardError,'образ отката'):m.prepare_rollback(HOST,'172.16.1.5',manual_dns=True,ack=True)
    download.assert_not_called()
- def test_rollback_prepares_pinned_46_image_and_marks_session(self):
+ def test_rollback_manifest_entries_have_official_urls_and_hashes(self):
+  from rooting import CATALOG,image_urls
+  for key,prefix in [('yandexmicro','0.369.1.46.'),('yandexmini','1.305.4.16.'),('cucumber','0.369.1.46.')]:
+   rb=CATALOG['rollback'][key]
+   self.assertTrue(rb['version'].startswith(prefix));self.assertGreater(rb['bytes'],50000000);self.assertRegex(rb['sha256'],r'^[0-9a-f]{64}$');self.assertTrue(rb.get('warning'));self.assertTrue(rb.get('title'));self.assertTrue(rb.get('ack'))
+   urls=image_urls(rb);self.assertTrue(urls);self.assertTrue(all('yandex.net' in u for u in urls))
+ def test_rollback_prepares_pinned_images_for_lite1_mini1_and_midi(self):
   from rooting import CATALOG
-  with tempfile.TemporaryDirectory() as tmp:
-   m=self.manager(tmp);m.app.coordinator.profiles[HOST]['experimental_adapter']='yandexmicro'
-   adb=Path(tmp)/'adb.exe';adb.touch();m.app.settings={'adb':str(adb),'router':{'address':''}};m.app.networks=[{'address':'172.16.1.5'}];m.app.rooting.sessions={};m.app.rooting.start=MagicMock();m.app.rooting.public=lambda:{};m.app.router_dns.sessions={}
-   def fake(fw,platform,model,host='',event=None,verify=True):
-    Path(fw).parent.mkdir(parents=True,exist_ok=True);Path(fw).write_bytes(b'fixture');return model['url']
-   with patch('experimental.download_asset'),patch('rooting.extract_checked'),patch('experimental.sha',return_value=CATALOG['oauth_sha256']),patch('rooting.download_image',side_effect=fake) as download,patch.object(m,'watch_adb') as watch:
-    m.prepare_rollback(HOST,'172.16.1.5',manual_dns=True,ack=True)
-   rb=CATALOG['rollback']['yandexmicro'];s=m.app.rooting.sessions[HOST]
-   self.assertEqual(s['mode'],'rollback');self.assertEqual(s['platform'],'yandexmicro');self.assertEqual(s['version'],rb['version']);self.assertTrue(s['rollback_ack']);self.assertEqual(s['approved_factory'],'')
-   self.assertEqual(download.call_args.kwargs,{'verify':False});m.app.rooting.start.assert_called_once_with(HOST);watch.assert_called_once_with(HOST)
-   folder=Path(s['directory']);manifest=json.loads((folder/'kit/firmware/yandexmicro/manifest.json').read_text(encoding='utf-8'))
-   self.assertEqual(manifest['platform'],'yandexmicro');self.assertEqual(manifest['sha256'],rb['sha256']);self.assertEqual(manifest['size'],rb['bytes']);self.assertTrue((folder/'kit/run/downgrade').exists())
-   self.assertEqual(m.sessions[HOST]['phase'],'rollback_ready')
+  for key in ['yandexmicro','yandexmini','cucumber']:
+   with tempfile.TemporaryDirectory() as tmp:
+    m=self.manager(tmp);m.app.coordinator.profiles[HOST]['experimental_adapter']=key
+    adb=Path(tmp)/'adb.exe';adb.touch();m.app.settings={'adb':str(adb),'router':{'address':''}};m.app.networks=[{'address':'172.16.1.5'}];m.app.rooting.sessions={};m.app.rooting.start=MagicMock();m.app.rooting.public=lambda:{};m.app.router_dns.sessions={}
+    def fake(fw,platform,model,host='',event=None,verify=True):
+     Path(fw).parent.mkdir(parents=True,exist_ok=True);Path(fw).write_bytes(b'fixture');return model['url']
+    with patch('experimental.download_asset'),patch('rooting.extract_checked'),patch('experimental.sha',return_value=CATALOG['oauth_sha256']),patch('rooting.download_image',side_effect=fake) as download,patch.object(m,'watch_adb') as watch:
+     m.prepare_rollback(HOST,'172.16.1.5',manual_dns=True,ack=True)
+    rb=CATALOG['rollback'][key];s=m.app.rooting.sessions[HOST]
+    self.assertEqual(s['mode'],'rollback');self.assertEqual(s['platform'],key);self.assertEqual(s['version'],rb['version']);self.assertTrue(s['rollback_ack']);self.assertEqual(s['approved_factory'],'');self.assertEqual(s['rollback_warning'],rb['warning'])
+    self.assertEqual(download.call_args.kwargs,{'verify':False});m.app.rooting.start.assert_called_once_with(HOST);watch.assert_called_once_with(HOST)
+    folder=Path(s['directory']);manifest=json.loads((folder/'kit/firmware'/key/'manifest.json').read_text(encoding='utf-8'))
+    self.assertEqual(manifest['platform'],key);self.assertEqual(manifest['version'],rb['version']);self.assertEqual(manifest['sha256'],rb['sha256']);self.assertEqual(manifest['size'],rb['bytes']);self.assertTrue((folder/'kit/run/downgrade').exists())
+    self.assertEqual(m.sessions[HOST]['phase'],'rollback_ready');self.assertIn(rb['warning'],m.sessions[HOST]['message'])
  def test_station1_root_boot_probe_and_write_guard_are_exact(self):
   from android_root import probe,write_script,STOCK_SHA,ROOT_SHA,IMAGE_SIZE
   adb=MagicMock()

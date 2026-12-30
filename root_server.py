@@ -89,7 +89,7 @@ def run(path):
             rollback=current.get('mode')=='rollback' and current.get('rollback_ack') is True
             with lock:
                 if current.get('mode')=='adb-only' or (current.get('mode')=='rollback' and not rollback) or (root/'stop.request').exists() or self.client_address[0]!=current['station_ip'] or (not rollback and not current.get('approved_factory')):self._send_json(b'{"error":"ota_not_authorized"}',code=403);return True
-                active+=1;publish(streaming=True,message=('Колонка скачивает образ отката .46. Не выключайте питание.' if rollback else 'Колонка скачивает проверенный образ Root. Не выключайте питание.'))
+                active+=1;publish(streaming=True,message=('Колонка скачивает образ отката '+current.get('version','')+'. Не выключайте питание.' if rollback else 'Колонка скачивает проверенный образ Root. Не выключайте питание.'))
             try:return super().serve_ota(*args,**kwargs)
             finally:
                 with lock:active-=1;publish(streaming=active>0,message='Передача завершена или прервана клиентом. Дождитесь загрузки и проверьте Root ADB.')
@@ -98,9 +98,9 @@ def run(path):
     mode=session.get('mode')
     if mode=='rollback':
         rb=CATALOG.get('rollback',{}).get(session['platform'])
-        require(rb and session.get('rollback_ack') is True and session.get('version')==rb['version'],'Сессия отката .46 не подтверждена.')
+        require(rb and session.get('rollback_ack') is True and session.get('version')==rb['version'],'Сессия отката не подтверждена.')
         fw=kit/'firmware'/session['platform']/(rb['version']+'.zip')
-        require(fw.is_file() and fw.stat().st_size==rb['bytes'] and sha(fw)==rb['sha256'],'Образ отката .46 изменился после проверки.')
+        require(fw.is_file() and fw.stat().st_size==rb['bytes'] and sha(fw)==rb['sha256'],'Образ отката изменился после проверки.')
     elif mode!='adb-only':
         model=CATALOG['models'][session['platform']];fw=kit/'firmware'/session['platform']/(model['version']+'.zip')
         require(fw.stat().st_size==model['bytes'] and sha(fw)==model['sha256'],'Образ Root изменился после проверки.')

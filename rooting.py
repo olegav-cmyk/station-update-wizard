@@ -146,10 +146,10 @@ class RootManager:
         folder=Path(s['directory']);fw=Path(s['kit'])/'firmware'/s['platform']/(s['version']+'.zip')
         if s.get('mode') in ['adb-only','rollback']:
             from model_adapters import MODELS as EXPERIMENTAL
-            require(s['platform'] in EXPERIMENTAL and not s.get('approved_factory'),'Неверная сессия ADB без прошивки.' if s.get('mode')=='adb-only' else 'Неверная сессия отката .46.')
+            require(s['platform'] in EXPERIMENTAL and not s.get('approved_factory'),'Неверная сессия ADB без прошивки.' if s.get('mode')=='adb-only' else 'Неверная сессия отката.')
             if s.get('mode')=='rollback':
-                rb=CATALOG.get('rollback',{}).get(s['platform']);require(rb and s.get('rollback_ack') is True and s.get('version')==rb['version'],'Сессия отката .46 не подтверждена.')
-                require(fw.is_file() and fw.stat().st_size==rb['bytes'] and sha(fw)==rb['sha256'],'Образ отката .46 изменился. Повторно подготовьте его.')
+                rb=CATALOG.get('rollback',{}).get(s['platform']);require(rb and s.get('rollback_ack') is True and s.get('version')==rb['version'],'Сессия отката не подтверждена.')
+                require(fw.is_file() and fw.stat().st_size==rb['bytes'] and sha(fw)==rb['sha256'],'Образ отката изменился. Повторно подготовьте его.')
         else:require(sha(fw)==CATALOG['models'][s['platform']]['sha256'],'Образ Root изменился. Повторно подготовьте его.')
         if s.get('manual_dns'):
             require(not s.get('target_dhcp'),'В ручном режиме DNS не должно быть задания временного DHCP. Остановите прежнюю подготовку.')
