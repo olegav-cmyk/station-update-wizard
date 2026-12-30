@@ -24,6 +24,7 @@ try {
         }
         Restore-IcsLease; exit 0
     }
+    Stop-StaleRootServers $rootFolder | Out-Null
     if ($StopICS) { Suspend-IcsLease }
     $script:icsStage='root-launch'
     $ErrorActionPreference='Continue'

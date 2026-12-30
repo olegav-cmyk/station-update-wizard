@@ -153,5 +153,29 @@ $lease=if(Test-Path -LiteralPath $script:icsLeasePath){Get-Content -LiteralPath 
         r=self.scenario('initially-stopped');self.assertEqual((r['state'],r['stops'],r['starts']),('Stopped',0,0));self.assertFalse(r['failed'])
     def test_foreign_lease_is_not_restored_by_failed_stop(self):
         r=self.scenario('foreign-lease');self.assertEqual((r['stops'],r['starts'],r['phase']),(0,0,'stopped'))
+    def test_privileged_launcher_stops_only_our_own_stale_root_servers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            private=Path(tmp)/'StationUpdateWizard';folder=private/'root'/'session1';folder.mkdir(parents=True)
+            rows=[{'ProcessId':111,'CommandLine':'"C:\\Python\\python.exe" -u "'+str(private/'root_server.py')+'" --session "'+str(folder/'session.json')+'"'},
+                {'ProcessId':222,'CommandLine':'"C:\\Python\\python.exe" -u "'+str(private/'server.py')+'"'},
+                {'ProcessId':333,'CommandLine':'"C:\\Python\\python.exe" -u "'+str(Path(tmp)/'other'/'root'/'x'/'session.json')+'" root_server.py'},
+                {'ProcessId':444,'CommandLine':'"C:\\Program\\StationUpdateWizard.exe" -u --_root-server --session "'+str(folder/'other.json')+'"'},
+                {'ProcessId':555,'CommandLine':None},
+                {'ProcessId':666,'CommandLine':'"C:\\Python\\python.exe" --_phone-root --session "'+str(folder/'session.json')+'"'}]
+            jsonfile=Path(tmp)/'processes.json';jsonfile.write_text(json.dumps(rows),encoding='utf-8')
+            base=str(Path(__file__).parent/'root-ics.ps1').replace("'","''");listing=str(jsonfile).replace("'","''");target=str(folder).replace("'","''")
+            script=f"""[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
+$ErrorActionPreference='Stop'
+$script:stopped=@()
+function Get-CimInstance {{ foreach ($item in (Get-Content -LiteralPath '{listing}' -Raw | ConvertFrom-Json)) {{ $item }} }}
+function Stop-Process {{ param($Id,[switch]$Force) $script:stopped+=[int]$Id }}
+. '{base}'
+$count=Stop-StaleRootServers '{target}'
+[pscustomobject]@{{count=$count;stopped=@($script:stopped)}} | ConvertTo-Json -Compress
+"""
+            encoded=base64.b64encode(script.encode('utf-16le')).decode()
+            r=subprocess.run(['powershell','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',encoded],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=15,creationflags=subprocess.CREATE_NO_WINDOW)
+            self.assertEqual(r.returncode,0,r.stderr);result=json.loads(r.stdout)
+            self.assertEqual(result['count'],2);self.assertEqual(sorted(result['stopped']),[111,444])
 
 if __name__=='__main__':unittest.main()

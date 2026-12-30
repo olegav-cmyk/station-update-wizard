@@ -113,12 +113,34 @@ class RootManager:
         save(fw.parent/'manifest.json',{'platform':platform,'version':model['version'],'filename':fw.name,'size':model['bytes'],'sha256':model['sha256'],'crc32':crc&0xffffffff})
         session={'session_id':folder.name,'host':host,'station_ip':host,'device_id':device_id,'platform':platform,'version':model['version'],'lan_ip':lan_ip,'directory':str(folder),'kit':str(kit),'phase':'prepared','message':'Образ проверен. Перед запуском закрепите IP колонки и направьте её DNS на LAN-адрес этого ПК.','approved_factory':''}
         save(folder/'session.json',session);self.sessions[host]=session
+    def stop_leftovers(self):
+        """Stop our own Root servers left alive by an earlier run before launching another one."""
+        private=getattr(getattr(self,'app',None),'private',None)
+        if not private:return []
+        pids=[]
+        for path in sorted(Path(private,'root').glob('*/session.json')):
+            try:
+                session=json.loads(path.read_text(encoding='utf-8'));pid=json.loads((path.parent/'observed.json').read_text(encoding='utf-8')).get('pid')
+            except (OSError,ValueError):continue
+            if session.get('transport')=='phone-usb' or not isinstance(pid,int) or pid<=1 or process_alive(pid) is not True:continue
+            (path.parent/'stop.request').touch();pids.append(pid)
+        alive=list(pids)
+        for _ in range(40):
+            alive=[pid for pid in alive if process_alive(pid) is not False]
+            if not alive:break
+            time.sleep(.1)
+        return pids
     def start(self,host,stop_ics=False):
         require(isinstance(stop_ics,bool),'Неверное подтверждение остановки ICS.')
         s=self.sessions[host];require(s['phase'] in ['prepared','stopped'],'Сначала подготовьте образ Root.');require(os.name=='nt','Root-стенд этой версии запускается из Windows.')
         if s.get('transport')=='phone-usb':
             require(self.app.phone.live(host),'Сначала запустите USB-сеть телефона в шаге 1.');self.app.phone.start_root(host);s.update(phase='running',approved_factory='');save(Path(s['directory'])/'session.json',s);return
         require(not self.public().get(host,{}).get('listening'),'Предыдущий стенд ещё останавливается.')
+        require(not any(x.get('listening') or x.get('streaming') for x in self.public().values()),'Сначала дождитесь остановки другого Root-стенда.')
+        if self.stop_leftovers():
+            for _ in range(50):
+                if not any(lease_status(x['directory']).get('restore_required') for x in self.sessions.values()):break
+                time.sleep(.1)
         require(not any(lease_status(x['directory']).get('restore_required') for x in self.sessions.values()),'Сначала восстановите ICS после предыдущего запуска.')
         folder=Path(s['directory']);fw=Path(s['kit'])/'firmware'/s['platform']/(s['version']+'.zip')
         if s.get('mode')=='adb-only':
@@ -193,9 +215,9 @@ class RootManager:
         for _ in range(100):
             if process_alive(observed.get('pid')) is False:break
             time.sleep(.1)
-        else:raise WizardError('Процесс стенда ещё не завершился; второй экземпляр не запускается.')
+        else:require(not self.public().get(host,{}).get('listening'),'Процесс стенда ещё не завершился; второй экземпляр не запускается.')
         s.update(phase='stopped',approved_factory='');save(folder/'session.json',s)
-        if lease.get('restore_required'):
+        if lease.get('restore_required') and process_alive(observed.get('pid')) is False:
             for _ in range(100):
                 if lease_status(folder).get('phase')=='restored':break
                 time.sleep(.2)

@@ -167,4 +167,54 @@ class RootDiagnosticsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp,patch.object(Path,'open',side_effect=PermissionError('fixture')):
             self.assertEqual(record_operation_failure(tmp,WizardError('original'),'root-stop'),'')
 
+    def test_root_server_exits_when_master_process_is_gone(self):
+        from root_server import master_alive
+        with tempfile.TemporaryDirectory() as tmp:
+            instance=Path(tmp)/'instance.json';self.assertFalse(master_alive(instance))
+            instance.write_text(json.dumps({'pid':os.getpid()}),encoding='utf-8');self.assertTrue(master_alive(instance))
+            instance.write_text(json.dumps({'pid':0}),encoding='utf-8');self.assertFalse(master_alive(instance))
+            instance.write_text(json.dumps({'pid':'fixture'}),encoding='utf-8');self.assertFalse(master_alive(instance))
+            instance.write_text('partial',encoding='utf-8');self.assertFalse(master_alive(instance))
+
+    def test_start_stops_our_live_leftover_stand_before_launching(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            private=Path(tmp);folder=private/'root'/'session1';folder.mkdir(parents=True)
+            (folder/'session.json').write_text(json.dumps({'host':'192.168.1.20','directory':str(folder)}),encoding='utf-8')
+            (folder/'observed.json').write_text(json.dumps({'pid':4242}),encoding='utf-8')
+            phone=private/'root'/'phone';phone.mkdir(parents=True)
+            (phone/'session.json').write_text(json.dumps({'host':'192.168.1.21','transport':'phone-usb'}),encoding='utf-8')
+            (phone/'observed.json').write_text(json.dumps({'pid':5252}),encoding='utf-8')
+            dead=private/'root'/'dead';dead.mkdir(parents=True)
+            (dead/'session.json').write_text(json.dumps({'host':'192.168.1.22'}),encoding='utf-8')
+            (dead/'observed.json').write_text(json.dumps({'pid':6262}),encoding='utf-8')
+            m=object.__new__(RootManager);m.sessions={};m.app=SimpleNamespace(private=private)
+            calls=[0]
+            def stopped(pid):
+                if pid!=4242:return False
+                calls[0]+=1;return calls[0]<3
+            with patch('rooting.process_alive',side_effect=stopped),patch('rooting.time.sleep'):
+                self.assertEqual(m.stop_leftovers(),[4242])
+            self.assertTrue((folder/'stop.request').exists());self.assertFalse((phone/'stop.request').exists());self.assertFalse((dead/'stop.request').exists())
+            with patch('rooting.process_alive',side_effect=lambda pid:pid==4242),patch('rooting.time.sleep') as sleep:
+                self.assertEqual(m.stop_leftovers(),[4242])
+            sleep.assert_called()
+
+    def test_start_refuses_while_another_root_stand_is_listening(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model=CATALOG['models']['yandexmini_2'];m=object.__new__(RootManager)
+            m.sessions={'192.168.1.20':{'phase':'prepared','directory':tmp,'kit':str(Path(tmp)/'kit'),'platform':'yandexmini_2','version':model['version']}}
+            m.public=lambda:{'192.168.1.20':{'listening':False},'192.168.1.21':{'listening':True}}
+            with self.assertRaisesRegex(WizardError,'другого Root-стенда'):m.start('192.168.1.20')
+
+    @unittest.skipUnless(os.name=='nt','Windows Root launcher')
+    def test_stuck_own_stand_process_goes_to_cleanup_instead_of_blocking_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m=object.__new__(RootManager);m.sessions={'192.168.1.20':{'directory':tmp,'phase':'running','approved_factory':''}};m.public=lambda:{'192.168.1.20':{'pid':123,'streaming':False,'listening':False}};m.start=Mock()
+            with patch('rooting.process_alive',return_value=True),patch('rooting.lease_status',return_value={}),patch('rooting.time.sleep'),patch.object(m,'start') as start:
+                m.restart_observation('192.168.1.20')
+            start.assert_called_once();self.assertTrue((Path(tmp)/'stop.request').exists())
+            m.public=lambda:{'192.168.1.20':{'pid':123,'streaming':False,'listening':True}}
+            with patch('rooting.process_alive',return_value=True),patch('rooting.lease_status',return_value={}),patch('rooting.time.sleep'),self.assertRaisesRegex(WizardError,'второй экземпляр'):
+                m.restart_observation('192.168.1.20')
+
 if __name__=='__main__':unittest.main()

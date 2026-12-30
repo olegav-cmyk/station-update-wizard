@@ -26,6 +26,21 @@ function Restore-IcsLease {
         Save-IcsLease 'restored'
     } catch { Save-IcsLease 'restore_failed'; throw }
 }
+function Stop-StaleRootServers([string]$Folder) {
+    # An earlier master run may have left its elevated Root server holding ports 53/80/443.
+    $base=Split-Path -Parent $Folder
+    if (!$base -or (Split-Path -Leaf $base) -ne 'root') { return 0 }
+    $marker=$base+[IO.Path]::DirectorySeparatorChar
+    $count=0
+    foreach ($process in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+        $line=[string]$process.CommandLine
+        if (!$line -or $process.ProcessId -eq $PID) { continue }
+        if ($line.IndexOf($marker,[System.StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+        if ($line -notmatch '(?i)(?:root_server\.py|--_root-server)') { continue }
+        try { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop; $count++ } catch { }
+    }
+    return $count
+}
 function Suspend-IcsLease {
     $script:icsStage='ics-stop'
     if (Test-Path -LiteralPath $script:icsLeasePath) {

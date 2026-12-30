@@ -498,3 +498,34 @@ SSH; на живой Станции 3 исправление не проверя
 запрос заводской прошивки, отклонённые запросы (`last_denied_request`) и прежний
 случай «запрос станции пока не получен». На живой Мини 2 без часов не
 проверялось — требуется подтверждение тестера.
+
+## Остановка Root-сервера вместе с мастером (0.9.24)
+
+Пройдено 607 Python-тестов, 344 проверки интерфейса, `python -m compileall` без
+ошибок. `root_server.master_alive()` читает процесс мастера из `instance.json`
+(папка на два уровня выше сеанса `root\<uuid>\session.json`) и возвращает `False`
+для отсутствующего/повреждённого файла или завершившегося процесса;
+`stop_loop` считает три подряд пропуска (1,5 с) и завершается так же, как по
+`stop.request`: снимает правила брандмауэра, пишет `listening: false` и вызывает
+`os._exit(0)` (во время передачи образа не останавливается). Так закрытие окна
+мастера, Ctrl+C или аварийное завершение больше не оставляют процесс, держащий
+UDP 53 и TCP 80/443.
+
+`RootManager.stop_leftovers()` по `observed.json` всех сеансов `root\*` находит
+живые процессы Root-сервера (кроме `phone-usb`), создаёт `stop.request` и ждёт их
+завершения; `start()` после этого ждёт восстановления ICS. Остатки, не
+завершившиеся по `stop.request`, повышенный запускатель завершает через
+`Stop-StaleRootServers` (`root-ics.ps1`, вызов в `start-root.ps1` перед
+`Suspend-IcsLease`) только при совпадении командной строки с
+`root_server.py`/`--_root-server` и путём в папке `root` этого мастера.
+`RootManager.start()` также отказывает, если слушает или передаёт образ стенд
+другого адреса, а `restart_observation()` при неотвечающем стенде передаёт
+очистку в `start()`.
+
+Добавлены тесты `test_root_server_exits_when_master_process_is_gone`,
+`test_start_stops_our_live_leftover_stand_before_launching`,
+`test_start_refuses_while_another_root_stand_is_listening`,
+`test_stuck_own_stand_process_goes_to_cleanup_instead_of_blocking_restart`,
+`test_privileged_launcher_stops_only_our_own_stale_root_servers`. На живой
+Мини 2 без часов и на реальном повышенном процессе (UAC) в этой среде не
+проверялось — требуется подтверждение тестера.

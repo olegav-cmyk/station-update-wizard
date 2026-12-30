@@ -643,3 +643,32 @@
   `test_runtime_state_write_lock_preserves_request_and_never_kills_server` и
   `test_initial_check_explains_stopped_server_unrecognized_and_denied_requests`.
   На живой Мини 2 без часов не проверялось — требуется подтверждение тестера.
+
+## 0.9.24 — 30 декабря 2026
+
+- Повышенный Root-сервер больше не остаётся работать после закрытия мастера:
+  `root_server.stop_loop` каждые 0,5 с проверяет процесс мастера из
+  `instance.json` и при его отсутствии (закрытие окна, Ctrl+C, аварийное
+  завершение, кнопка «Закрыть мастер») штатно завершается — снимает правила
+  брандмауэра, пишет `listening: false` и освобождает порты 53/80/443, а
+  повышенный запускатель восстанавливает ICS. Раньше оставшийся процесс python
+  держал порты, и следующий запуск падал с `WinError 10048` на проверке привязки
+  UDP 53 («проверьте другой экземпляр мастера»).
+- Перед новым запуском стенда `RootManager.stop_leftovers()` находит по
+  `observed.json` процессы Root-сервера этого мастера, отправляет им
+  `stop.request` и ждёт завершения (до 4 с), после чего ждёт восстановления ICS.
+  Оставшиеся процессы повышенный запускатель (`Stop-StaleRootServers` в
+  `root-ics.ps1`, вызывается из `start-root.ps1`) завершает только после проверки
+  командной строки: `root_server.py` или `--_root-server` и путь в папке `root`
+  этого мастера; чужие процессы и `--_phone-root` не затрагиваются.
+- `RootManager.start()` не запускает новый стенд, пока слушает или передаёт
+  образ стенд другого адреса. `restart_observation()` при зависшем процессе
+  своего стенда передаёт очистку в `start()` (исключение «второй экземпляр не
+  запускается» остаётся, только если стенд действительно ещё отвечает).
+- Проверки: 607 Python-тестов, 344 проверки интерфейса, `compileall` — OK;
+  добавлены `test_root_server_exits_when_master_process_is_gone`,
+  `test_start_stops_our_live_leftover_stand_before_launching`,
+  `test_start_refuses_while_another_root_stand_is_listening`,
+  `test_stuck_own_stand_process_goes_to_cleanup_instead_of_blocking_restart`,
+  `test_privileged_launcher_stops_only_our_own_stale_root_servers`. На живой
+  Мини 2 без часов не проверялось — требуется подтверждение тестера.

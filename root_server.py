@@ -3,7 +3,7 @@ import argparse,importlib.util,json,os,re,socket,subprocess,sys,threading,time,u
 from pathlib import Path
 from core import save,require,sha,validate_host
 from rooting import CATALOG,ASSETS
-from root_health import HELPER_REVISION,service_checks
+from root_health import HELPER_REVISION,process_alive,service_checks
 from root_diagnostics import record_failure,merge_observed
 
 def request_policy(session,client,path):
@@ -34,6 +34,12 @@ def publish_state(path,lock,state,data):
         try:save(path,state)
         except OSError as error:state['state_save_error']=type(error).__name__
         return state
+
+def master_alive(instance):
+    """The elevated stand lives only as long as the master named in instance.json."""
+    try:pid=json.loads(Path(instance).read_text(encoding='utf-8')).get('pid')
+    except (OSError,ValueError):return False
+    return process_alive(pid) is not False
 
 def check_ports(publish,dhcp=False):
     for port,kind in [(53,socket.SOCK_DGRAM),(80,socket.SOCK_STREAM),(443,socket.SOCK_STREAM)]+([(67,socket.SOCK_DGRAM)] if dhcp else []):
@@ -114,11 +120,14 @@ def run(path):
         details=record_failure(path,TimeoutError('Local readiness: '+str(checks)),{'startup_stage':'проверка DNS/HTTP/DHCP на LAN-адресе ПК','startup_port':port,'startup_protocol':'UDP' if port in [53,67] else 'TCP'})
         publish(**details);(root/'stop.request').touch()
     threading.Thread(target=check_ready,daemon=True).start()
+    master=path.parents[2]/'instance.json' if len(path.parents)>2 else path.parent/'instance.json'
     def stop_loop():
+        misses=0
         while True:
             time.sleep(.5)
             with lock:
-                if (root/'stop.request').exists() and not state['streaming']:
+                misses=0 if master_alive(master) else misses+1
+                if ((root/'stop.request').exists() or misses>=3) and not state['streaming']:
                     firewall(delete=True);publish(listening=False,message='Стенд остановлен. Верните обычный DNS.');os._exit(0)
     threading.Thread(target=stop_loop,daemon=True).start();sys.argv=[str(source),'--dns']
     def heartbeat():
