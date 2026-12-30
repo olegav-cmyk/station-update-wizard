@@ -4,7 +4,7 @@ import hashlib,json,re,time
 REVISION='4ada1524e4d730b30e05b3c63179e17f914a6e26'
 SOURCE='https://github.com/Marker284/yandex-station-extended/blob/'+REVISION+'/docs/'
 MODELS={
- 'yandexmicro':dict(name='Лайт 1',ids=['YNDX-00025'],dt=['yandex,station-micro'],route='dns',doc='devices/station-lite.md',note='DNS-метод подтверждён. На сборках после 21.10.2026 нужен свой сервер обновлений с откатом на .46; экспериментальный сервер мастера отдаёт только ответ без обновления и этот откат не прошивает.'),
+ 'yandexmicro':dict(name='Лайт 1',ids=['YNDX-00025'],dt=['yandex,station-micro'],route='dns',doc='devices/station-lite.md',note='DNS-метод подтверждён. На сборках после 21.10.2026 нужен откат на .46: мастер умеет раздать закреплённый .46 через локальный сервер только после отдельного подтверждения риска кирпича.'),
  'yandexmini':dict(name='Мини 1',ids=['YNDX-0004'],dt=['yandex,station-mini'],route='dns-usb',doc='start/root-mini1-usb.md',note='DNS-метод подтверждён; на части старых сборок нужен откат на 1.305.4.16. Отдельный USB/TPL-маршрут Station Mini Root мастер не встраивает.'),
  'cucumber':dict(name='Миди',ids=[],dt=['yandex,cucumber','yandex,cucumber-dvt2'],route='dns',doc='devices/station-midi.md',note='DNS-метод подтверждён. eMMC/ext4; образ Станции 2 для Миди запрещён. На .369 неизвестный OTA-applier блокируется до проверки.'),
  'plum':dict(name='Лайт 2',ids=[],dt=['yandex,station-lite2','yandex,plum'],route='ca',doc='start/retail-ca.md',note='Factory → проверка system/UBI → добавление AAA в собственный CA → обычная загрузка → SSH. Системный образ целиком не записывается.'),

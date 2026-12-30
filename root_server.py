@@ -17,6 +17,17 @@ def request_policy(session,client,path):
         if parsed.path.startswith('/ota/'):return 'deny'
         if 'get_sync_info' in parsed.path and q.get('device_id')!=[session['device_id']]:return 'deny'
         return 'allow'
+    if session.get('mode')=='rollback':
+        if session.get('rollback_ack') is not True:return 'deny'
+        path=parsed.path
+        if 'check_updates' in path or 'allow_update' in path:
+            if q.get('device_id')!=[session['device_id']] or q.get('platform')!=[session['platform']]:return 'no-update'
+            if q.get('version',[''])[0]==session['version']:return 'no-update'
+            return 'allow'
+        prefix='/'+session['platform']+'/ota/'
+        if path.startswith(prefix):return 'allow' if path[len(prefix):]==session['version']+'.zip' else 'deny'
+        if 'get_sync_info' in path and (q.get('device_id')!=[session['device_id']] or (q.get('platform') and q.get('platform')!=[session['platform']])):return 'deny'
+        return 'allow'
     if 'check_updates' in parsed.path or 'allow_update' in parsed.path:
         if q.get('device_id')!=[session['device_id']] or q.get('platform')!=[session['platform']]:return 'no-update'
         version=q.get('version',[''])[0]
@@ -48,7 +59,7 @@ def check_ports(publish,dhcp=False):
 
 def run(path):
     path=Path(path);session=json.loads(path.read_text(encoding='utf-8'));validate_host(session['station_ip']);validate_host(session['lan_ip'],'этого ПК');from model_adapters import MODELS as EXPERIMENTAL
-    require(session['platform'] in (EXPERIMENTAL if session.get('mode')=='adb-only' else CATALOG['models']),'Неизвестная модель Root.')
+    require(session['platform'] in (EXPERIMENTAL if session.get('mode') in ['adb-only','rollback'] else CATALOG['models']),'Неизвестная модель Root.')
     kit=Path(session['kit']);root=path.parent;lock=threading.RLock();state={'factory':'','streaming':False,'listening':False,'message':'Запуск стенда','helper_revision':HELPER_REVISION,'dhcp_requested':bool(session.get('target_dhcp')),'heartbeat':time.time()}
     def publish(**data):publish_state(root/'observed.json',lock,state,data)
     publish(startup_stage='загрузка проверенных файлов сервера')
@@ -75,15 +86,22 @@ def run(path):
         def serve_ota(self,*args,**kwargs):
             nonlocal active
             current=json.loads(path.read_text(encoding='utf-8'))
+            rollback=current.get('mode')=='rollback' and current.get('rollback_ack') is True
             with lock:
-                if current.get('mode')=='adb-only' or (root/'stop.request').exists() or self.client_address[0]!=current['station_ip'] or not current.get('approved_factory'):self._send_json(b'{"error":"ota_not_authorized"}',code=403);return True
-                active+=1;publish(streaming=True,message='Колонка скачивает проверенный образ Root. Не выключайте питание.')
+                if current.get('mode')=='adb-only' or (current.get('mode')=='rollback' and not rollback) or (root/'stop.request').exists() or self.client_address[0]!=current['station_ip'] or (not rollback and not current.get('approved_factory')):self._send_json(b'{"error":"ota_not_authorized"}',code=403);return True
+                active+=1;publish(streaming=True,message=('Колонка скачивает образ отката .46. Не выключайте питание.' if rollback else 'Колонка скачивает проверенный образ Root. Не выключайте питание.'))
             try:return super().serve_ota(*args,**kwargs)
             finally:
                 with lock:active-=1;publish(streaming=active>0,message='Передача завершена или прервана клиентом. Дождитесь загрузки и проверьте Root ADB.')
     module.EquasarHandler=Guarded
     # The kit is dedicated to one session, containing only the pinned model image.
-    if session.get('mode')!='adb-only':
+    mode=session.get('mode')
+    if mode=='rollback':
+        rb=CATALOG.get('rollback',{}).get(session['platform'])
+        require(rb and session.get('rollback_ack') is True and session.get('version')==rb['version'],'Сессия отката .46 не подтверждена.')
+        fw=kit/'firmware'/session['platform']/(rb['version']+'.zip')
+        require(fw.is_file() and fw.stat().st_size==rb['bytes'] and sha(fw)==rb['sha256'],'Образ отката .46 изменился после проверки.')
+    elif mode!='adb-only':
         model=CATALOG['models'][session['platform']];fw=kit/'firmware'/session['platform']/(model['version']+'.zip')
         require(fw.stat().st_size==model['bytes'] and sha(fw)==model['sha256'],'Образ Root изменился после проверки.')
     rule='StationWizardRoot-'+session['session_id']

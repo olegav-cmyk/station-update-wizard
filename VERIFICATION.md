@@ -529,3 +529,16 @@ UDP 53 и TCP 80/443.
 `test_privileged_launcher_stops_only_our_own_stale_root_servers`. На живой
 Мини 2 без часов и на реальном повышенном процессе (UAC) в этой среде не
 проверялось — требуется подтверждение тестера.
+
+## Откат Лайт 1 на .46 (0.9.25)
+
+Пройдено 610 Python-тестов, 349 проверок интерфейса, `python -m compileall` без
+ошибок. Добавлены `test_rollback_requires_ack_and_only_lite1`,
+`test_rollback_prepares_pinned_46_image_and_marks_session` и
+`test_rollback_requires_ack_and_only_selected_station`: без отдельного `ack`
+загрузка и сервер не запускаются; сессия получает режим `rollback`, закреплённые
+version/SHA-256 и `run/downgrade`; политика `root_server` разрешает манифест,
+файл `/yandexmicro/ota/<version>.zip` и `get_sync_info` только выбранной станции.
+Официальный URL образа проверен 30.12.2026: HTTP 200, `Content-Length` 66 814 464.
+На живой Лайт 1 откат не проверялся; восстановление после неудачной прошивки не
+проверено.

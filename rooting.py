@@ -25,7 +25,7 @@ def image_urls(model):
     require(urls,'Для образа Root не задана официальная ссылка.')
     return list(dict.fromkeys(official_url(u) for u in urls))
 
-def download_image(dest,platform,model,host='',event=None):
+def download_image(dest,platform,model,host='',event=None,verify=True):
     dest=Path(dest);dest.parent.mkdir(parents=True,exist_ok=True);part=dest.with_suffix('.part');urls=image_urls(model);errors=[];emit=event or (lambda *args:None)
     try:
         for url in urls:
@@ -36,7 +36,8 @@ def download_image(dest,platform,model,host='',event=None):
                     while chunk:=r.read(512*1024):
                         received+=len(chunk);require(received<=model['bytes'],'Образ Root больше ожидаемого размера.');out.write(chunk);emit('download',{'received':received,'total':model['bytes'],'host':host})
                 require(received==model['bytes'] and sha(part)==model['sha256'],'Размер или SHA-256 образа Root не совпал. Запись заблокирована.')
-                verify_package(part,platform);os.replace(part,dest);return url
+                if verify:verify_package(part,platform)
+                os.replace(part,dest);return url
             except Exception as error:
                 errors.append(str(error)[:200])
                 if part.exists():part.unlink()
@@ -143,9 +144,12 @@ class RootManager:
                 time.sleep(.1)
         require(not any(lease_status(x['directory']).get('restore_required') for x in self.sessions.values()),'Сначала восстановите ICS после предыдущего запуска.')
         folder=Path(s['directory']);fw=Path(s['kit'])/'firmware'/s['platform']/(s['version']+'.zip')
-        if s.get('mode')=='adb-only':
+        if s.get('mode') in ['adb-only','rollback']:
             from model_adapters import MODELS as EXPERIMENTAL
-            require(s['platform'] in EXPERIMENTAL and not s.get('approved_factory'),'Неверная сессия ADB без прошивки.')
+            require(s['platform'] in EXPERIMENTAL and not s.get('approved_factory'),'Неверная сессия ADB без прошивки.' if s.get('mode')=='adb-only' else 'Неверная сессия отката .46.')
+            if s.get('mode')=='rollback':
+                rb=CATALOG.get('rollback',{}).get(s['platform']);require(rb and s.get('rollback_ack') is True and s.get('version')==rb['version'],'Сессия отката .46 не подтверждена.')
+                require(fw.is_file() and fw.stat().st_size==rb['bytes'] and sha(fw)==rb['sha256'],'Образ отката .46 изменился. Повторно подготовьте его.')
         else:require(sha(fw)==CATALOG['models'][s['platform']]['sha256'],'Образ Root изменился. Повторно подготовьте его.')
         if s.get('manual_dns'):
             require(not s.get('target_dhcp'),'В ручном режиме DNS не должно быть задания временного DHCP. Остановите прежнюю подготовку.')
@@ -190,7 +194,7 @@ class RootManager:
             time.sleep(.5)
         raise WizardError('Восстановление ICS не подтверждено. Проверьте launcher.PRIVATE.log; можно повторить кнопку восстановления.')
     def approve(self,host,factory,confirmation,ack):
-        s=self.sessions[host];require(s.get('mode')!='adb-only','Этот сервер не выдаёт прошивки.');require(s['phase']=='running','Root-стенд не запущен.');observed=json.loads((Path(s['directory'])/'observed.json').read_text(encoding='utf-8'))
+        s=self.sessions[host];require(s.get('mode') not in ['adb-only','rollback'],'Этот сервер не выдаёт прошивки.');require(s['phase']=='running','Root-стенд не запущен.');observed=json.loads((Path(s['directory'])/'observed.json').read_text(encoding='utf-8'))
         live=self.public().get(host,{});require(live.get('listening') and live.get('helper_current'),'Перезапустите наблюдение: нужен работающий стенд текущей версии.')
         if s.get('transport')=='phone-usb':require(self.app.phone.admitted(host),'Единственная выбранная колонка и USB-маршрут не подтверждены. Запись запрещена.')
         require(ack is True and confirmation==s['version'],'Подтвердите последствия сброса и полную версию образа.')

@@ -1,5 +1,5 @@
-"""Explicit tester operations for non-stable models; no firmware image writes."""
-import base64,hashlib,json,os,re,threading,time,urllib.request,urllib.error,uuid
+"""Explicit tester operations for non-stable models; Lite 1 rollback is opt-in with a brick warning."""
+import base64,hashlib,json,os,re,threading,time,urllib.request,urllib.error,uuid,zlib
 from pathlib import Path
 import paramiko
 from Crypto.PublicKey import RSA
@@ -20,7 +20,8 @@ class ExperimentalModels:
  def __init__(self,app):
   self.app=app;self.path=app.private/'experimental-models.PRIVATE.json';self.sessions=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {};self.watchers={};self.watchers_lock=threading.Lock()
  def public(self):
-  return {'models':catalog(),'sessions':{host:{k:v for k,v in s.items() if k in ['facts','message','phase','ca_plan','manual_dns']} for host,s in self.sessions.items()}}
+  from rooting import CATALOG
+  return {'models':catalog(),'rollback':CATALOG.get('rollback',{}),'sessions':{host:{k:v for k,v in s.items() if k in ['facts','message','phase','ca_plan','manual_dns']} for host,s in self.sessions.items()}}
  def set(self,host,**values):
   self.sessions.setdefault(host,{}).update(values);save(self.path,self.sessions)
   if values.get('message'):self.app.event('experimental',{'host':host,'message':values['message']})
@@ -140,6 +141,46 @@ class ExperimentalModels:
   except (urllib.error.URLError,TimeoutError) as error:raise network_failure(folder,error,'подготовка роутера','http://'+self.app.settings.get('router',{}).get('address','')) from error
   self.set(host,manual_dns=manual_dns,phase='server_ready',message='Сервер ADB готов без выдачи прошивки. '+('Назначьте DNS '+lan_ip+' только этой станции.' if manual_dns else 'DNS выбранной станции настроен.')+' Настройте станцию через приложение по шагам в шаге 3. Мастер сам дождётся Root ADB и проверит модель.'+(' Для Android-маршрута это включит только сетевой ADB (uid 2000), не Root.' if model['route']=='android-dns' else ''))
   if model['route'] in ['dns','ca']:self.watch_adb(host)
+ def prepare_rollback(self,host,lan_ip,manual_dns=False,stop_ics=False,ack=False):
+  require(ack is True,'Подтвердите, что откат на .46 может превратить колонку в кирпич; всё на ваш страх и риск.')
+  require(isinstance(stop_ics,bool),'Неверное подтверждение остановки ICS.')
+  require(isinstance(manual_dns,bool),'Неверный способ настройки DNS.')
+  from rooting import CATALOG,extract_checked,download_image
+  from core import validate_host
+  validate_host(host);p=self.target(host,True);key=p['experimental_adapter'];require(key=='yandexmicro','Откат .46 реализован только для Лайт 1.')
+  rb=CATALOG.get('rollback',{}).get(key);require(rb and rb.get('version'),'Закреплённый образ .46 не найден.')
+  model=MODELS[key];require(model['route']=='dns','Откат .46 доступен только для DNS-маршрута Лайт 1.')
+  lan_ip=validate_host(lan_ip.strip() if isinstance(lan_ip,str) else lan_ip,'этого ПК')
+  require(lan_ip!=host,'В поле адреса компьютера указан адрес колонки. Укажите отдельный LAN IPv4-адрес ПК.')
+  require(lan_ip in [n.get('address') for n in self.app.networks],'Мастер не подтвердил этот адрес на сетевом интерфейсе ПК. Заполните настройки автоматически или укажите LAN IPv4 этого компьютера.')
+  require(not any(s.get('listening') or s.get('streaming') for s in self.app.rooting.public().values()),'Сначала остановите другой локальный сервер настройки.')
+  require(not any(s.get('status') in ['applying','configured','restore_required'] for s in self.app.router_dns.sessions.values()),'Сначала верните прежний DNS другой операции.')
+  require(not any(s.get('ics',{}).get('restore_required') for s in self.app.rooting.public().values()),'Сначала восстановите ICS предыдущей операции.')
+  folder=self.app.private/'root'/uuid.uuid4().hex;folder.mkdir(parents=True);kit=folder/'kit';archive=folder/'lite-kit.zip'
+  self.set(host,message='Подготовка отката Лайт 1 на .46. Внимание: риск кирпича; проверенного восстановления нет.')
+  download_asset(CATALOG['lite_kit_url'],archive,5*1024*1024,'загрузка Root-kit')
+  extract_checked(archive,kit);helper=folder/'lite-kit-oauth.py'
+  download_asset(CATALOG['oauth_url'],helper,128*1024,'загрузка OAuth-посредника')
+  require(sha(helper)==CATALOG['oauth_sha256'],'Изменилась закреплённая версия посредника.')
+  fw=kit/'firmware'/key/(rb['version']+'.zip');fw.parent.mkdir(parents=True,exist_ok=True)
+  download_image(fw,key,rb,host,self.app.event,verify=False)
+  crc=0
+  with fw.open('rb') as f:
+   while chunk:=f.read(1024*1024):crc=zlib.crc32(chunk,crc)
+  save(fw.parent/'manifest.json',{'platform':key,'version':rb['version'],'filename':fw.name,'size':rb['bytes'],'sha256':rb['sha256'],'crc32':crc&0xffffffff})
+  run_dir=kit/'run';run_dir.mkdir(exist_ok=True);(run_dir/'downgrade').touch();(run_dir/'no_downgrade').unlink(missing_ok=True)
+  s={'session_id':folder.name,'host':host,'station_ip':host,'device_id':p['device_id'],'platform':key,'mode':'rollback','version':rb['version'],'lan_ip':lan_ip,'manual_dns':manual_dns,'directory':str(folder),'kit':str(kit),'phase':'prepared','approved_factory':'','rollback_ack':True,'message':'Откат .46 подготовлен. Внимание: возможен кирпич; всё на ваш страх и риск.'}
+  save(folder/'session.json',s);self.app.rooting.sessions[host]=s
+  if not Path(self.app.settings['adb']).is_file():
+   try:self.app.install_tools()
+   except (urllib.error.URLError,TimeoutError) as error:raise network_failure(folder,error,'загрузка Android Platform Tools','https://dl.google.com/android/repository/platform-tools-latest-windows.zip') from error
+  try:
+   if stop_ics:self.app.rooting.start(host,stop_ics=True)
+   else:self.app.rooting.start(host)
+   if not manual_dns:self.app.router_dns.check(host);self.app.router_dns.apply(host)
+  except (urllib.error.URLError,TimeoutError) as error:raise network_failure(folder,error,'подготовка роутера','http://'+self.app.settings.get('router',{}).get('address','')) from error
+  self.set(host,manual_dns=manual_dns,phase='rollback_ready',message='Сервер отката .46 запущен. ВНИМАНИЕ: откат может превратить колонку в кирпич, восстановление не проверено. Сбросьте Лайт 1 в factory и подключите её через приложение; мастер сам дождётся Root ADB и проверит модель.'+(' Назначьте DNS '+lan_ip+' только этой станции.' if manual_dns else ' DNS выбранной станции настроен.'))
+  self.watch_adb(host)
  def install_ssh(self,host,confirmation,ack):
   from rooting import ASSETS,CATALOG
   p,facts=self.confirmed(host,confirmation,ack);require(facts['ssh_ready'],' '.join(facts['reasons']))

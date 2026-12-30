@@ -13,6 +13,17 @@
     "orion/libz.so.1": "0ad1835b2abd14d0297d4ef0694460bc06ed964478a166a698c10608b2b2abbb",
     "orion/S99zdropbear": "3ed548c2787031b8034c7c6da42ba933124b2c2476249d7095839dc1612ace2a"
   },
+  "rollback": {
+    "yandexmicro": {
+      "version": "0.369.1.46.4778262442.20261013.297",
+      "bytes": 66814464,
+      "crc32": 371630625,
+      "sha256": "74d4e8fae375b2ad1757761e01caf6be0209d216328ce1a942dbef38c8f20d11",
+      "url": "https://cdnriqbxswemmatxzibl.svc.cdn.yandex.net/yandexmicro/ota/user/770338e8-a517-4642-a442-d26be2632873/0.369.1.46.4778262442.20261013.297.zip",
+      "fallback_url": "https://quasar.s3.yandex.net/yandexmicro/ota/user/770338e8-a517-4642-a442-d26be2632873/0.369.1.46.4778262442.20261013.297.zip",
+      "warning": "Откат Лайт 1 на .46 может превратить колонку в кирпич; проверенного восстановления нет."
+    }
+  },
   "models": {
     "yandexmini_2": {
       "version": "0.369.1.46.4778262943.20261013.299",

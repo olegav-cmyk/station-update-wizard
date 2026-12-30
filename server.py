@@ -141,7 +141,7 @@ class Application:
                 if provider in self.settings.get('api_providers',{}):break
         return result
     def work(self,b):
-        c=self.coordinator;action=b['action'];host=b.get('host','');keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','cancel-native','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','experimental-ssh','experimental-root-boot','experimental-root-restore','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','phone-home-check','phone-stop','phone-recover','bridge-build','bridge-build-install']
+        c=self.coordinator;action=b['action'];host=b.get('host','');keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','cancel-native','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','experimental-ssh','experimental-root-boot','experimental-root-restore','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','experimental-rollback','phone-home-check','phone-stop','phone-recover','bridge-build','bridge-build-install']
         if keep_awake:
             import ctypes
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
@@ -288,6 +288,11 @@ class Application:
                     if root.get('last_denied_request'):raise WizardError('Локальный сервер получал запросы, но отклонил их: адрес, платформа или идентификатор не совпали с выбранной станцией. Проверьте DNS и данные карточки, затем повторите проверку.')
                     require(False,'Запрос станции пока не получен. Проверьте подготовку в шаге 1. Если авторизация в приложении уже прошла, переподключите Wi-Fi и повторите проверку без нового сброса.')
                 self.notice='Запрос выбранной станции получен. Можно перейти к шагу 3.' if not setup.get('done') else 'Root и SSH уже работают. Можно перейти к обновлению или установке программ.'
+            elif action=='experimental-rollback':
+                require(b.get('ack') is True,'Подтвердите, что откат на .46 может превратить колонку в кирпич; всё на ваш страх и риск.')
+                if not b.get('manual_dns',False):self.router_dns.authorize(host,b.get('xiaomi_ack'))
+                self.experimental.prepare_rollback(host,b.get('lan_ip',''),b.get('manual_dns',False),b.get('stop_ics',False),b.get('ack'))
+                self.notice='Подготовлен откат Лайт 1 на .46; риск кирпича подтверждён.'
             elif action=='experimental-probe':self.experimental.probe(host);self.notice='Проверка экспериментальной модели завершена.'
             elif action=='experimental-prepare':
                 if b.get('network_method')=='phone-usb' or b.get('phone_serial'):self.phone.prepare(host,b.get('phone_serial',''))
