@@ -25,3 +25,26 @@ button.setup-prepare-primary{width:100%;min-height:58px;padding:15px 22px;font-s
 .root-fold{margin:12px 0}.root-fold>summary{cursor:pointer;font-weight:650;padding:12px 0}.root-fold[open]>summary{margin-bottom:8px}.root-fold:not([open]){border-top:1px solid var(--line,#ddd)}
 
 .phone-connection{margin:16px 0;padding:18px;border:2px solid #235d42;border-radius:12px;background:#edf5ee}.phone-connection h4{margin:0 0 14px}.phone-connection-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.phone-connection-grid>div{display:flex;flex-direction:column;align-items:flex-start;gap:8px}.phone-connection-grid strong{font-size:24px;overflow-wrap:anywhere;color:#153b30}.phone-connection p{margin-bottom:0}@media(max-width:540px){.phone-connection-grid{grid-template-columns:1fr}}
+
+
+/* Clear workspace tabs: Root/SSH, Bridge/apps and stock OTA are separate areas. */
+#station-dialog{background:#fbfcf9}
+.workspace-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:18px 0 14px}
+.workspace-tabs [role=tab]{display:grid;gap:3px;text-align:left;align-items:start;justify-content:start;min-height:104px;padding:14px 16px;border:1px solid var(--line);border-radius:14px;background:#fff;color:var(--ink);box-shadow:0 2px 8px #18352e0a;position:relative}
+.workspace-tabs [role=tab]:hover{background:#f1f6ef;border-color:#b9ccb7}
+.workspace-tabs [role=tab][aria-selected=true]{background:#edf5e9;border-color:#5f9b6f;box-shadow:0 0 0 2px #5f9b6f33,0 6px 18px #18352e12}
+.workspace-tabs [role=tab][aria-selected=true]::after{content:"";position:absolute;left:16px;right:16px;bottom:0;height:3px;border-radius:3px 3px 0 0;background:var(--green)}
+.tab-kicker{font-size:10px;font-weight:750;letter-spacing:.1em;text-transform:uppercase;color:var(--green)}
+.workspace-tabs strong{font-size:16px;line-height:1.2;letter-spacing:-.02em}
+.workspace-tabs small{font-size:11px;color:var(--muted);line-height:1.35}
+.workspace-tabs small.good{color:var(--green)}
+.workspace-tabs small.warn{color:#966118}
+.setup-nav{display:flex;flex-wrap:wrap;gap:7px;padding:2px 0 20px;border-bottom:1px solid var(--line);margin-bottom:20px}
+.setup-nav a{padding:8px 12px;border-radius:999px;border:1px solid var(--line);background:#fff;font-size:12px}
+.setup-nav a[hidden]{display:none}
+.setup-step{padding:26px;box-shadow:0 8px 30px #19342a0a;border-color:#d9e3d7}
+.setup-step[hidden]{display:none}
+.step-heading h3{letter-spacing:-.02em}
+.step-lead{max-width:78ch}
+#station-dialog .primary,#station-dialog button:not(.secondary):not(.danger):not(.close){--button-bg:var(--ink)}
+@media(max-width:760px){.workspace-tabs{grid-template-columns:1fr}.workspace-tabs [role=tab]{min-height:0;padding:11px 14px}.setup-step{padding:20px}}

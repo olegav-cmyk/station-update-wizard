@@ -15,7 +15,7 @@ def build(output=None,keep=False):
     work=Path(tempfile.mkdtemp(prefix='station-wizard-exe-'));dist=work/'dist';build_dir=work/'build'
     cmd=[sys.executable,'-m','PyInstaller','--noconfirm','--onefile','--console','--name','StationUpdateWizard',
          '--distpath',str(dist),'--workpath',str(build_dir),'--specpath',str(work),
-         '--paths',str(ROOT),'--collect-all','playwright',
+         '--paths',str(ROOT),'--exclude-module','playwright','--exclude-module','tkinter',
          '--add-data',str(ROOT/'web')+os.pathsep+'web',
          '--add-data',str(ROOT/'vendor')+os.pathsep+'vendor',
          '--add-data',str(ROOT/'keys')+os.pathsep+'keys',

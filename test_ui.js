@@ -97,6 +97,18 @@ run("openInitialInstall()");assert.equal(document.getElementById('initial-instal
 run("selectedHost='192.168.1.21'");assert.equal(run('initialInstallTarget.host'),'192.168.1.20');run("selectedHost='192.168.1.20'");
 run("state.devices[0].root=true;state.devices[0].ssh_connected=true;state.initial_setup[selectedHost].can_install=false;state.initial_setup[selectedHost].done=true;state.initial_setup[selectedHost].install_reason='Root и SSH уже работают';renderInitialSetup(device())");
 assert.match(document.getElementById('root-step-status').text,/работают/);assert.match(document.getElementById('initial-install-reason').text,/уже работают/);
+// Workspace tabs keep Root/SSH, Bridge/apps and stock OTA separated.
+run("activateTab('update')");
+assert.equal(document.getElementById('step-update').hidden,false);assert.equal(document.getElementById('step-settings').hidden,true);assert.equal(document.getElementById('step-bridge').hidden,true);
+assert.equal(document.getElementById('tab-btn-update').attributes['aria-selected'],'true');assert.equal(document.getElementById('tab-btn-root').attributes['aria-selected'],'false');
+assert.equal(document.getElementById('nav-update').hidden,false);assert.equal(document.getElementById('nav-settings').hidden,true);assert.equal(document.getElementById('nav-bridge').hidden,true);
+run("activateTab('bridge')");
+assert.equal(document.getElementById('step-bridge').hidden,false);assert.equal(document.getElementById('step-programs').hidden,false);assert.equal(document.getElementById('step-update').hidden,true);assert.equal(document.getElementById('step-root').hidden,true);
+run("activateTab('root')");
+assert.equal(document.getElementById('step-settings').hidden,false);assert.equal(document.getElementById('step-root').hidden,false);assert.equal(document.getElementById('step-update').hidden,true);
+const guidedPage=fs.readFileSync(__dirname+'/web/index.html','utf8');assert.match(guidedPage,/workspace-tabs/);assert.match(guidedPage,/Root и SSH/);assert.match(guidedPage,/Bridge и программы/);assert.match(guidedPage,/Обновление прошивки/);
+run("selectedHost='192.168.1.20';dialogHash='';state={busy:false,devices:[{host:selectedHost,name:'Fixture',root:true,ssh_connected:true,platform:'yandexmini_2',bridge:'0.8.2',update:{hasUpdate:true,version:'0.400.1.1.20261231.1'},programs:[],jobs:[]}],settings:{},experimental:{models:[]},jobs:[]};renderStation()");
+assert.match(document.getElementById('tab-root-state').textContent,/готовы/);assert.match(document.getElementById('tab-bridge-state').textContent,/Bridge 0\.8\.2/);assert.match(document.getElementById('tab-update-state').textContent,/Доступно 0\.400/);
 const guidedHTML=fs.readFileSync(__dirname+'/web/index.html','utf8');let lastStep=-1;for(const id of ['step-settings','step-authorization','step-root','step-update','step-bridge','step-programs']){const next=guidedHTML.indexOf('id="'+id+'"');assert.equal(next>lastStep,true);lastStep=next}
 assert.match(guidedHTML,/Звуковая настройка с компьютера · экспериментально/);
 run("state.busy=false;state.station_operations={[selectedHost]:{action:'initial-install',status:'error',error:'Factory installation failed',message:'Failed'}};renderWorkflowActivity()");assert.equal(document.getElementById('step-root-activity').hidden,false);assert.match(document.getElementById('step-root-activity').text,/Factory installation failed/);assert.equal(document.getElementById('step-root-activity').attributes.role,'alert');

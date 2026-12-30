@@ -1,61 +1,82 @@
 """Closed sign-in windows must not break the next station or retry device writes."""
-import tempfile,unittest
+import json,tempfile,unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock,AsyncMock,patch
+from unittest.mock import AsyncMock,Mock,patch
+import browser_cdp
 from applications import ExpertBrowser,ExpertWindowClosed,ProviderManager
 
-class TargetClosedError(Exception):pass
+class FakeSession:
+    def __init__(self):self.alive_flag=True;self.closed=0;self.front_calls=0;self.front_error=None;self.close_error=None
+    def alive(self):return self.alive_flag
+    def bring_to_front(self):
+        self.front_calls+=1
+        if self.front_error:raise self.front_error
+    def close(self):
+        self.closed+=1
+        if self.close_error:raise self.close_error
 
 class ExpertBrowserTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
-        self.browser=object.__new__(ExpertBrowser);self.browser.private=Path(self.tmp.name)
-        self.old_context=Mock();self.old_context.close=AsyncMock();self.old_context.new_page=AsyncMock()
-        self.old_page=Mock();self.old_page.is_closed.return_value=False;self.old_page.bring_to_front=AsyncMock()
-        self.old_runtime=Mock();self.old_runtime.stop=AsyncMock()
-        self.browser.context=self.old_context;self.browser.page=self.old_page;self.browser.runtime=self.old_runtime
-        self.page=Mock();self.page.goto=AsyncMock();self.page.bring_to_front=AsyncMock();self.page.is_closed.return_value=False
-        self.context=Mock();self.context.pages=[self.page];self.context.close=AsyncMock()
-        self.runtime=Mock();self.runtime.chromium.launch_persistent_context=AsyncMock(return_value=self.context);self.runtime.stop=AsyncMock()
-        manager=Mock();manager.start=AsyncMock(return_value=self.runtime)
-        self.start=patch('playwright.async_api.async_playwright',return_value=manager).start();self.addCleanup(patch.stopall)
-    async def test_closed_context_reopens_same_persistent_profile(self):
-        self.old_page.bring_to_front.side_effect=TargetClosedError('closed')
+        self.browser=object.__new__(ExpertBrowser);self.browser.private=Path(self.tmp.name);self.browser.session=None
+        self.new=SimpleNamespace();self.launch=patch('applications.browser_cdp.launch_browser').start();self.addCleanup(patch.stopall)
+    async def test_open_launches_installed_browser_with_persistent_profile(self):
+        self.launch.return_value=self.new
         await self.browser.open()
-        self.old_context.close.assert_awaited_once();self.old_runtime.stop.assert_awaited_once()
-        self.assertIs(self.browser.context,self.context)
-        self.assertEqual(self.runtime.chromium.launch_persistent_context.await_args.args[0],str(self.browser.private/'profile'))
-        self.assertEqual(self.page.goto.await_args.args[0],'https://alice.yandex.ru/?model=alice-agents-expert')
-    async def test_closed_tab_creates_page_without_restarting_live_context(self):
-        self.old_page.is_closed.return_value=True;self.old_context.new_page.return_value=self.page
+        self.assertIs(self.browser.session,self.new)
+        profile,url=self.launch.call_args.args
+        self.assertEqual(profile,self.browser.private/'profile')
+        self.assertEqual(url,'https://alice.yandex.ru/?model=alice-agents-expert')
+    async def test_live_window_is_brought_to_front_without_relaunch(self):
+        session=FakeSession();self.browser.session=session
         await self.browser.open()
-        self.old_context.new_page.assert_awaited_once();self.page.goto.assert_awaited_once();self.page.bring_to_front.assert_awaited_once()
-        self.start.assert_not_called();self.old_runtime.stop.assert_not_awaited()
-    async def test_context_close_event_does_not_clear_newer_context(self):
-        self.browser.context=None
-        await self.browser.open();callback=self.context.on.call_args.args[1]
-        newer=Mock();self.browser.context=newer;callback(self.context);self.assertIs(self.browser.context,newer)
-        self.browser.context=self.context;callback(self.context)
-        self.assertIsNone(self.browser.context);self.assertIsNone(self.browser.page)
-        self.assertIs(self.browser.runtime,self.runtime)
-    async def test_capture_closed_window_has_actionable_error_and_cleanup(self):
-        self.browser.capture_current=AsyncMock(side_effect=TargetClosedError('closed'))
-        with self.assertRaisesRegex(ExpertWindowClosed,'Повторите'):await self.browser.capture()
-        self.assertIsNone(self.browser.context);self.assertIsNone(self.browser.page);self.assertIsNone(self.browser.runtime)
-        self.old_runtime.stop.assert_awaited_once()
+        self.assertEqual(session.front_calls,1);self.launch.assert_not_called();self.assertEqual(session.closed,0)
+    async def test_closed_window_reopens_same_persistent_profile(self):
+        old=FakeSession();old.front_error=browser_cdp.TargetClosedError('closed')
+        self.browser.session=old;self.launch.return_value=self.new
+        await self.browser.open()
+        self.assertEqual(old.closed,1);self.assertIs(self.browser.session,self.new)
+        self.assertEqual(self.launch.call_args.args[0],self.browser.private/'profile')
     async def test_unrelated_error_is_not_retried_or_discarded(self):
-        self.old_page.bring_to_front.side_effect=RuntimeError('unrelated')
+        session=FakeSession();session.front_error=RuntimeError('unrelated');self.browser.session=session
         with self.assertRaisesRegex(RuntimeError,'unrelated'):await self.browser.open()
-        self.start.assert_not_called();self.old_context.close.assert_not_awaited()
-    async def test_close_clears_refs_and_stops_runtime_even_if_context_close_fails(self):
-        self.old_context.close.side_effect=RuntimeError('cleanup failed')
+        self.launch.assert_not_called();self.assertEqual(session.closed,0);self.assertIs(self.browser.session,session)
+    async def test_user_closing_new_window_during_start_is_reported(self):
+        self.launch.side_effect=browser_cdp.TargetClosedError('closed')
+        with self.assertRaisesRegex(ExpertWindowClosed,'Повторите'):await self.browser.open()
+        self.assertIsNone(self.browser.session)
+    async def test_capture_closed_window_has_actionable_error_and_cleanup(self):
+        session=FakeSession();self.browser.session=session
+        self.browser.capture_current=AsyncMock(side_effect=browser_cdp.TargetClosedError('closed'))
+        with self.assertRaisesRegex(ExpertWindowClosed,'Повторите'):await self.browser.capture()
+        self.assertEqual(session.closed,1);self.assertIsNone(self.browser.session)
+    async def test_close_clears_refs_even_if_window_close_fails(self):
+        session=FakeSession();session.close_error=RuntimeError('cleanup failed');self.browser.session=session
         with self.assertRaises(RuntimeError):await self.browser.close()
-        self.old_runtime.stop.assert_awaited_once();self.assertIsNone(self.browser.context);self.assertIsNone(self.browser.runtime);self.assertIsNone(self.browser.page)
-    async def test_user_closing_new_window_during_navigation_is_reported(self):
-        self.browser.context=None;self.page.goto.side_effect=TargetClosedError('closed')
-        with self.assertRaisesRegex(ExpertWindowClosed,'Окно входа'):await self.browser.open()
-        self.context.close.assert_awaited_once();self.runtime.stop.assert_awaited_once();self.assertIsNone(self.browser.context)
+        self.assertIsNone(self.browser.session)
+    async def test_capture_reads_profile_cookies_and_main_chunk_key(self):
+        class Session(FakeSession):
+            def user_agent(self):return 'Browser UA'
+            def cookies(self):return [{'name':'Session_id','value':'abc','domain':'.yandex.ru','path':'/','secure':True,'httpOnly':True,'expires':-1}]
+        session=Session();self.browser.session=session
+        html='{"isLoggedIn":true,"login":"tester@example.test","icookie":"ic","yandexuid":"yu"}<script src="https://yastatic.net/main-chunk.js"></script>'
+        def fetch(url,cookies,ua):
+            self.assertEqual(ua,'Browser UA')
+            if 'alice.yandex.ru' in url:self.assertIn('Session_id=abc',browser_cdp.cookie_header(cookies,url))
+            if url.endswith('main-chunk.js'):return 200,b'const x={apiKey:"12345678-1234-1234-1234-123456789abc"};'
+            return 200,html.encode()
+        with patch('browser_cdp.fetch_url',side_effect=fetch):
+            login,auth,result=await self.browser.capture_current()
+        self.assertEqual(login,'tester@example.test');self.assertTrue(any(c['Name']=='Session_id' for c in auth['cookies']))
+        self.assertIn('12345678-1234-1234-1234-123456789abc',json.dumps(result))
+
+class BrowserCookieTests(unittest.TestCase):
+    def test_cookie_header_filters_domain_path_and_secure(self):
+        cookies=[{'name':'Session_id','value':'ok','domain':'.yandex.ru','path':'/','secure':True},{'name':'other','value':'no','domain':'.example.com','path':'/'},{'name':'plain','value':'no','domain':'.yandex.ru','path':'/other','secure':False},{'name':'http','value':'no','domain':'.yandex.ru','path':'/','secure':False}]
+        header=browser_cdp.cookie_header(cookies,'https://alice.yandex.ru/?model=x')
+        self.assertIn('Session_id=ok',header);self.assertNotIn('other',header);self.assertNotIn('plain',header);self.assertIn('http=no',header)
+        self.assertNotIn('Session_id=ok',browser_cdp.cookie_header([cookies[0]],'http://alice.yandex.ru/'))
 
 class ExpertSignInTests(unittest.TestCase):
     def test_closed_capture_stops_login_instead_of_waiting_fifteen_minutes(self):
