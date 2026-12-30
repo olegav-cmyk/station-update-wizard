@@ -1,5 +1,5 @@
 """Explicit tester operations for non-stable models; no firmware image writes."""
-import base64,hashlib,json,os,re,time,urllib.request,urllib.error,uuid
+import base64,hashlib,json,os,re,threading,time,urllib.request,urllib.error,uuid
 from pathlib import Path
 import paramiko
 from Crypto.PublicKey import RSA
@@ -18,7 +18,7 @@ def rsa_public_pem(key):
 
 class ExperimentalModels:
  def __init__(self,app):
-  self.app=app;self.path=app.private/'experimental-models.PRIVATE.json';self.sessions=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
+  self.app=app;self.path=app.private/'experimental-models.PRIVATE.json';self.sessions=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {};self.watchers={};self.watchers_lock=threading.Lock()
  def public(self):
   return {'models':catalog(),'sessions':{host:{k:v for k,v in s.items() if k in ['facts','message','phase','ca_plan','manual_dns']} for host,s in self.sessions.items()}}
  def set(self,host,**values):
@@ -35,6 +35,43 @@ class ExperimentalModels:
   try:a.shell('id -u',timeout=8)
   except WizardError:a.call('connect',a.serial,timeout=12)
   return a
+ def _initial_root_active(self,host):
+  root=getattr(self.app,'rooting',None)
+  if not root:return False
+  sessions=getattr(root,'sessions',{})
+  if isinstance(sessions,dict) and sessions.get(host,{}).get('phase')=='stopped':return False
+  public=getattr(root,'public',None)
+  if not callable(public):return False
+  try:observed=public()
+  except Exception:return False
+  return isinstance(observed,dict) and bool(observed.get(host,{}).get('listening'))
+ def _adb_root_uid(self,host):
+  try:exe=self.app.settings.get('adb')
+  except Exception:return False
+  if not isinstance(exe,str) or not exe:return False
+  try:
+   a=ADB(exe,host)
+   try:uid=a.shell('id -u',timeout=6).strip()
+   except WizardError:a.call('connect',a.serial,timeout=8);uid=a.shell('id -u',timeout=6).strip()
+   return uid==b'0'
+  except Exception:return False
+ def _wait_for_adb(self,host,interval=2):
+  while True:
+   time.sleep(interval)
+   if not self._initial_root_active(host):return
+   session=self.sessions.get(host,{})
+   if session.get('phase')=='probed' and session.get('facts',{}).get('probe_id'):return
+   if not self._adb_root_uid(host):continue
+   try:self.probe(host)
+   except Exception:
+    if self.sessions.get(host,{}).get('phase')=='probe_rejected':return
+   else:return
+ def watch_adb(self,host):
+  if not self._initial_root_active(host):return
+  with self.watchers_lock:
+   thread=self.watchers.get(host)
+   if thread and thread.is_alive():return
+   thread=threading.Thread(target=self._wait_for_adb,args=(host,),daemon=True,name='initial-root-adb-'+host);self.watchers[host]=thread;thread.start()
  def probe(self,host):
   p=self.target(host);self.set(host,message='Чтение UID, модели, версии, разметки и маркеров. Ничего не записывается на станцию.')
   try:a=self.adb(host);raw=collect(a.shell)
@@ -42,7 +79,7 @@ class ExperimentalModels:
    model=MODELS[p['experimental_adapter']]
    hint='Сначала в шаге 1 нажмите «Подготовить ADB без прошивки», настройте DNS и подключите колонку через приложение.' if model['route'] in ['dns','dns-usb','ca','android-dns'] else 'Сначала выполните отдельный начальный ADB-маршрут этой модели по инструкции в карточке.'
    message='ADB пока не подтверждён. '+hint+' Предварительно открывать порт 5555 для подготовки сервера не нужно.'
-   self.set(host,phase='waiting_adb',message=message);raise WizardError(message) from error
+   self.set(host,phase='waiting_adb',message=message);self.watch_adb(host);raise WizardError(message) from error
   if p['experimental_adapter']=='max':
    uid=raw.get('uid','');android=raw.get('android','')
    require(uid in ['0','2000'] and android in ['yandexstation_2','yandexstation_2_zigbee'],'ADB не подтвердил Android-платформу Станции Макс.')
@@ -62,7 +99,9 @@ class ExperimentalModels:
   try:facts=summarize(raw,p['experimental_adapter'],p['device_id'])
   except WizardError as error:
    self.set(host,phase='probe_rejected',message=str(error),facts={'adapter':p['experimental_adapter'],'firmware':raw.get('firmware','')[:160],'architecture':raw.get('architecture','')[:30],'root':raw.get('uid')=='0','android':bool(raw.get('android')),'ssh_ready':False,'ca_ready':False,'reasons':[str(error)],'compatible_tokens':[t for t in raw.get('compatible','').split('\x00') if re.fullmatch(r'(?:yandex|amlogic),[a-z0-9._-]{1,60}',t)]});raise
-  self.set(host,facts=facts,phase='probed',message='Проверка модели завершена. '+('Доступен экспериментальный установщик SSH.' if facts['ssh_ready'] else ' '.join(facts['reasons'])))
+  message='Проверка модели завершена. '+('Доступен экспериментальный установщик SSH.' if facts['ssh_ready'] else ' '.join(facts['reasons']))
+  if facts.get('ca_ready') and MODELS[p['experimental_adapter']]['route']=='ca':message='Root ADB подтверждён (factory). Подготовьте CA: чтение и копия на ПК; SSH в factory не устанавливается.'
+  self.set(host,facts=facts,phase='probed',message=message)
   folder=self.app.private/'experimental-probes';folder.mkdir(exist_ok=True);save(folder/(facts['probe_id']+'.PRIVATE.json'),raw)
   return facts
  def confirmed(self,host,confirmation,ack):
@@ -99,7 +138,8 @@ class ExperimentalModels:
    else:self.app.rooting.start(host)
    if not manual_dns:self.app.router_dns.check(host);self.app.router_dns.apply(host)
   except (urllib.error.URLError,TimeoutError) as error:raise network_failure(folder,error,'подготовка роутера','http://'+self.app.settings.get('router',{}).get('address','')) from error
-  self.set(host,manual_dns=manual_dns,phase='server_ready',message='Сервер ADB готов без выдачи прошивки. '+('Назначьте DNS '+lan_ip+' только этой станции.' if manual_dns else 'DNS выбранной станции настроен.')+' Настройте станцию через приложение по алгоритму модели, затем нажмите проверку ADB.'+(' Для Android-маршрута это включит только сетевой ADB (uid 2000), не Root.' if model['route']=='android-dns' else ''))
+  self.set(host,manual_dns=manual_dns,phase='server_ready',message='Сервер ADB готов без выдачи прошивки. '+('Назначьте DNS '+lan_ip+' только этой станции.' if manual_dns else 'DNS выбранной станции настроен.')+' Настройте станцию через приложение по шагам в шаге 3. Мастер сам дождётся Root ADB и проверит модель.'+(' Для Android-маршрута это включит только сетевой ADB (uid 2000), не Root.' if model['route']=='android-dns' else ''))
+  if model['route'] in ['dns','ca']:self.watch_adb(host)
  def install_ssh(self,host,confirmation,ack):
   from rooting import ASSETS,CATALOG
   p,facts=self.confirmed(host,confirmation,ack);require(facts['ssh_ready'],' '.join(facts['reasons']))

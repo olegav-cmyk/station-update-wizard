@@ -128,6 +128,24 @@ class ManagerTests(unittest.TestCase):
    report=json.dumps(m.report(HOST),ensure_ascii=False)
    for value in ['SECRET',HOST,ID,'192.168.1.99','C:/private']:self.assertNotIn(value,report)
    self.assertIn('cucumber',report)
+ def test_missing_adb_probe_starts_background_wait(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp)
+   with patch.object(m,'adb',side_effect=WizardError('device not found')),patch.object(m,'watch_adb') as watch,self.assertRaisesRegex(WizardError,'Подготовить ADB'):
+    m.probe(HOST)
+   watch.assert_called_once_with(HOST);self.assertEqual(m.sessions[HOST]['phase'],'waiting_adb')
+ def test_initial_root_watcher_waits_for_uid_zero_then_probes_once(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);m.sessions[HOST]={'phase':'server_ready'}
+   with patch.object(m,'_initial_root_active',return_value=True),patch.object(m,'_adb_root_uid',side_effect=[False,True]) as uid,patch.object(m,'probe',return_value={'probe_id':'p'}) as probe,patch('experimental.time.sleep') as sleep:
+    m._wait_for_adb(HOST,interval=0)
+   self.assertEqual(uid.call_count,2);probe.assert_called_once_with(HOST);self.assertEqual(sleep.call_count,2)
+ def test_initial_root_watcher_stops_when_server_is_not_listening(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp)
+   with patch.object(m,'_initial_root_active',return_value=False),patch.object(m,'_adb_root_uid') as uid,patch.object(m,'probe') as probe,patch('experimental.time.sleep'):
+    m._wait_for_adb(HOST,interval=0);m.watch_adb(HOST)
+   uid.assert_not_called();probe.assert_not_called();self.assertEqual(m.watchers,{})
  def test_android_without_confirmed_dns_route_cannot_start_local_server(self):
   with tempfile.TemporaryDirectory() as tmp:
    m=self.manager(tmp);m.app.coordinator.profiles[HOST]['experimental_adapter']='station1'
