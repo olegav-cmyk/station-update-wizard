@@ -13,6 +13,9 @@ def rsa_public_pem(key):
  body=DerSequence([DerInteger(key.n),DerInteger(key.e)]).encode();encoded=base64.b64encode(body).decode();lines='\n'.join(encoded[i:i+64] for i in range(0,len(encoded),64))
  return ('-----BEGIN RSA PUBLIC KEY-----\n'+lines+'\n-----END RSA PUBLIC KEY-----\n').encode()
 
+def probe_snapshot(raw):
+ return {k:(v.decode('utf-8','replace') if isinstance(v,bytes) else v) for k,v in raw.items()}
+
 class ExperimentalModels:
  def __init__(self,app):
   self.app=app;self.path=app.private/'experimental-models.PRIVATE.json';self.sessions=json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {};self.watchers={};self.watchers_lock=threading.Lock()
@@ -83,7 +86,7 @@ class ExperimentalModels:
    facts={'adapter':'max','android':True,'android_device':android,'uid':uid,'root':uid=='0','ssh_ready':False,'ca_ready':False,'voice':True,'firmware':raw.get('firmware',''),'architecture':raw.get('architecture',''),'reasons':['Android-маршрут: мастер не выполняет постоянный Root/SSH/Bridge для Макса'+(', доступен только shell ADB uid 2000.' if uid!='0' else '; ADB уже с UID 0, но установка программ не выполняется.')]}
    facts['probe_id']=hashlib.sha256(repr(sorted(facts.items())).encode()).hexdigest()
    self.set(host,facts=facts,phase='probed',message='ADB Android подтверждён (uid '+uid+'). Это shell, не Root; дальнейший Root делается отдельным kernel-эксплойтом под точную сборку.')
-   folder=self.app.private/'experimental-probes';folder.mkdir(exist_ok=True);save(folder/(facts['probe_id']+'.PRIVATE.json'),raw);return facts
+   folder=self.app.private/'experimental-probes';folder.mkdir(exist_ok=True);save(folder/(facts['probe_id']+'.PRIVATE.json'),probe_snapshot(raw));return facts
   if p['experimental_adapter']=='station1':
    from android_root import probe as station1_probe
    try:facts=station1_probe(self,host,a)
@@ -99,7 +102,7 @@ class ExperimentalModels:
   message='Проверка модели завершена. '+('Доступен экспериментальный установщик SSH.' if facts['ssh_ready'] else ' '.join(facts['reasons']))
   if facts.get('ca_ready') and MODELS[p['experimental_adapter']]['route']=='ca':message='Root ADB подтверждён (factory). Подготовьте CA: чтение и копия на ПК; SSH в factory не устанавливается.'
   self.set(host,facts=facts,phase='probed',message=message)
-  folder=self.app.private/'experimental-probes';folder.mkdir(exist_ok=True);save(folder/(facts['probe_id']+'.PRIVATE.json'),raw)
+  folder=self.app.private/'experimental-probes';folder.mkdir(exist_ok=True);save(folder/(facts['probe_id']+'.PRIVATE.json'),probe_snapshot(raw))
   return facts
  def confirmed(self,host,confirmation,ack):
   p=self.target(host,True);old=self.sessions.get(host,{}).get('facts',{})

@@ -118,6 +118,14 @@ class ManagerTests(unittest.TestCase):
    m=self.manager(tmp)
    with patch.object(m,'adb') as adb,self.assertRaisesRegex(WizardError,'Подтвердите'):m.install_ssh(HOST,'anything',False)
    adb.assert_not_called()
+ def test_probe_saves_json_snapshot_when_collect_returns_bytes(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   m=self.manager(tmp);r=raw();r.update(launch=b'{"nodes":[]}',ota_script=b'#!/bin/sh\nexit 1\n')
+   with patch.object(m,'adb',return_value=SimpleNamespace(shell=MagicMock(return_value=b''))),patch('experimental.collect',return_value=r):
+    facts=m.probe(HOST)
+   self.assertTrue(facts['ssh_ready'])
+   files=list((Path(tmp)/'experimental-probes').glob('*.PRIVATE.json'));self.assertEqual(len(files),1)
+   saved=json.loads(files[0].read_text(encoding='utf-8'));self.assertEqual(saved['launch'],'{"nodes":[]}');self.assertEqual(saved['ota_script'],'#!/bin/sh\nexit 1\n')
  def test_changed_boot_revokes_write_confirmation(self):
   with tempfile.TemporaryDirectory() as tmp:
    m=self.manager(tmp);m.sessions[HOST]={'facts':{'probe_id':'old'}}

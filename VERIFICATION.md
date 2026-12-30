@@ -474,3 +474,11 @@ DeepSeek/Gemini с резервной копией `api.before.PRIVATE.json`, с
 UI-проверка строки автообновления. На живой Станции 3 (Orion) не проверялось;
 маркеры ADB и готовность SSH по-прежнему проверяются отдельно.
 
+## Исправление TypeError при проверке экспериментальной модели (0.9.22)
+
+Пройдено 600 Python-тестов, 344 проверки интерфейса, `python -m compileall` без
+ошибок. Добавлен `test_probe_saves_json_snapshot_when_collect_returns_bytes`:
+проверка сохраняет снимок `collect()` с байтовыми `launch`/`ota_script` в
+`experimental-probes/*.PRIVATE.json` без `TypeError`. Ошибка 0.9.21 возникала после
+подтверждения ADB (снимок сохранялся как JSON с bytes) и блокировала закрепление
+SSH; на живой Станции 3 исправление не проверялось.
