@@ -53,7 +53,7 @@ def summarize(raw,selected,expected_id):
  require(actual==selected,'Фактическая платформа не совпала с выбранной моделью. Запись запрещена.')
  device_id=identity(raw.get('cmdline',''),selected);require(device_id and device_id==expected_id,'Идентификатор ADB/SSH не совпал с сохранённой станцией.')
  require(re.fullmatch(r'[A-Za-z0-9_.-]{1,160}',raw.get('firmware','')),'Версия устройства не прочитана.')
- mount=root_mount(raw.get('mounts',''));model=MODELS[selected];markers=marker_paths(raw.get('adb_options',''))
+ mount=root_mount(raw.get('mounts',''));model=MODELS[selected];markers=marker_paths(raw.get('marker_files','')) or marker_paths(raw.get('adb_options',''))
  source=mount.get('source','');durable=mount.get('readonly') is True and ((mount.get('type')=='ubifs' and re.fullmatch(r'(?:ubi[0-9]+:[A-Za-z0-9_-]+|/dev/ubi[0-9]+_[0-9]+)',source)) or (mount.get('type')=='ext4' and re.fullmatch(r'/dev/(?:root|system|mmcblk[0-9]+p[0-9]+)',source))) and not re.search(r'/dev/(?:ram|loop)[0-9]',raw.get('resolved_root',''))
  reasons=[]
  if raw.get('uid')!='0':reasons.append('Нужен фактический UID 0; сетевой порт не доказывает Root.')
@@ -76,7 +76,7 @@ def collect(run):
  if not fw and android:fw=run('getprop ro.build.display.id').decode().strip()
  try:device_type=json.loads(read('/system/vendor/quasar/quasar.cfg')).get('deviceType','')
  except (ValueError,AttributeError):device_type=''
- return {'device_model':read('/proc/device-tree/model').strip('\x00'),'device_type':device_type if isinstance(device_type,str) else '', 'uid':run('id -u').decode().strip(),'compatible':read('/proc/device-tree/compatible'),'android':android,'firmware':fw,'cmdline':read('/proc/cmdline'),'architecture':run('uname -m').decode().strip(),'mounts':read('/proc/mounts'),'resolved_root':run('readlink -f /dev/root 2>/dev/null || true').decode().strip(),'rcs':'/etc/init.d/rcS' in read('/etc/inittab'),'adb_options':read('/system/vendor/quasar/adb_options.inc')+'\n'+read('/system/vendor/quasar/activate_adb.sh')+'\n'+run('for p in /data/quasar/activate_adb_quasmodrom /data/quasar/activate_network_adb /data/quasar_activate_adb_quasmodrom /data/quasar_activate_network_adb; do test -e "$p" && echo "$p"; done').decode(errors='replace').strip(),'boot_id':read('/proc/sys/kernel/random/boot_id'),'boot_to_recovery':run('if command -v fw_printenv >/dev/null 2>&1; then fw_printenv -n boot_to_recovery 2>/dev/null || true; fi').decode().strip()}
+ return {'device_model':read('/proc/device-tree/model').strip('\x00'),'device_type':device_type if isinstance(device_type,str) else '', 'uid':run('id -u').decode().strip(),'compatible':read('/proc/device-tree/compatible'),'android':android,'firmware':fw,'cmdline':read('/proc/cmdline'),'architecture':run('uname -m').decode().strip(),'mounts':read('/proc/mounts'),'resolved_root':run('readlink -f /dev/root 2>/dev/null || true').decode().strip(),'rcs':'/etc/init.d/rcS' in read('/etc/inittab'),'adb_options':read('/system/vendor/quasar/adb_options.inc')+'\n'+read('/system/vendor/quasar/activate_adb.sh'),'marker_files':run('for p in /data/quasar/activate_adb_quasmodrom /data/quasar/activate_network_adb /data/quasar_activate_adb_quasmodrom /data/quasar_activate_network_adb; do test -e "$p" && echo "$p"; done').decode(errors='replace').strip(),'boot_id':read('/proc/sys/kernel/random/boot_id'),'boot_to_recovery':run('if command -v fw_printenv >/dev/null 2>&1; then fw_printenv -n boot_to_recovery 2>/dev/null || true; fi').decode().strip()}
 
 def application_identity(device):
  from core import MODELS as STABLE,require

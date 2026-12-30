@@ -138,6 +138,7 @@ assert.match(document.getElementById('experimental-root').text,/Получить
 run("dialogHash='';state.devices[0].profile={experimental_adapter:'orion',experimental_consent:true};state.experimental.models=[{key:'orion',name:'Станция 3',route:'external-dns',source:'https://github.com/Marker284/yandex-station-extended'}];state.experimental.sessions[selectedHost]={phase:'probed',facts:{probe_id:'o',firmware:'0.379.1.20.4952217272.20261215.86.EXP',architecture:'aarch64',root:true,mount:{type:'ext4',readonly:true},ota_ready:true,ssh_ready:true,reasons:[]}};renderStation()");
 assert.match(document.getElementById('experimental-root').text,/Отключить OTA без SSH/);
 assert.match(document.getElementById('experimental-root').text,/DNS 179\.254\.167\.126/);assert.match(document.getElementById('experimental-root').text,/верните обычный DNS/);
+assert.match(document.getElementById('ssh-actions').text,/штатная установка SSH не используется/);
 run("dialogHash='';state.devices[0].profile={experimental_adapter:'station1',experimental_consent:true};state.experimental.models=[{key:'station1',name:'Станция 1',route:'android',source:'https://github.com/Marker284/yandex-station-extended'}];state.experimental.sessions[selectedHost]={phase:'probed',message:'Исходный boot совпадает',facts:{probe_id:'p',boot_sha256:'e1db',stock_boot:true,su_root:true,root_ready:false,restore_available:false}};renderStation()");
 assert.match(document.getElementById('experimental-root').text,/Записать root boot Станции 1/);assert.doesNotMatch(document.getElementById('setup-prepare-actions').text,/Подготовить ADB без прошивки/);
 run("state.experimental.sessions[selectedHost].facts.restore_available=true;dialogHash='';renderStation()");assert.match(document.getElementById('experimental-root').text,/Вернуть исходный boot Станции 1/);
@@ -147,6 +148,7 @@ run("state.devices[0].experimental_program_ready=false;renderStation()");
 assert.equal(document.getElementById('bridge-actions').querySelector('button').disabled,true);
 run("state.devices[0].profile={};state.devices[0].platform='yandexmini_2';renderStation()");
 assert.equal(document.getElementById('experimental-root').hidden,true);
+assert.doesNotMatch(document.getElementById('ssh-actions').text,/штатная установка SSH не используется/);
 assert.match(document.getElementById('root-step-title').text,/\.369/);
 
 

@@ -261,7 +261,14 @@ class ManagerTests(unittest.TestCase):
   def run(command,*args,**kwargs):
    if command.startswith('for p in /data/quasar'):return b'/data/quasar_activate_adb_quasmodrom\n/data/quasar_activate_network_adb\n'
    return b''
-  self.assertEqual(marker_paths(collect(run)['adb_options']),['/data/quasar_activate_adb_quasmodrom','/data/quasar_activate_network_adb'])
+  collected=collect(run);self.assertEqual(marker_paths(collected['marker_files']),['/data/quasar_activate_adb_quasmodrom','/data/quasar_activate_network_adb'])
+ def test_orion_marker_sources_do_not_conflict(self):
+  r=raw('orion');r['cmdline']='androidboot.serialno='+ID;r['firmware']='0.379.1.20.4952217272.20261215.86.EXP';r['boot_to_recovery']=''
+  r['adb_options']='/data/quasar/activate_adb_quasmodrom\n/data/quasar/activate_network_adb'
+  r['marker_files']='/data/quasar_activate_adb_quasmodrom\n/data/quasar_activate_network_adb'
+  f=summarize(r,'orion',ID);self.assertTrue(f['ssh_ready']);self.assertEqual(f['markers'],['/data/quasar_activate_adb_quasmodrom','/data/quasar_activate_network_adb'])
+  r['marker_files']='';r['adb_options']='/data/quasar/activate_adb_quasmodrom\n/data/quasar/activate_network_adb\n/data/quasar_activate_adb_quasmodrom\n/data/quasar_activate_network_adb'
+  self.assertFalse(summarize(r,'orion',ID)['ssh_ready'])
  def test_orion_serialno_and_ota_only_without_ssh(self):
   r=raw('orion');r['cmdline']='androidboot.serialno='+ID;r['adb_options']='/data/quasar_activate_adb_quasmodrom\n/data/quasar_activate_network_adb';r['firmware']='0.379.1.20.4952217272.20261215.86.EXP';r['boot_to_recovery']=''
   f=summarize(r,'orion',ID);self.assertTrue(f['ssh_ready']);self.assertTrue(f['ota_ready']);self.assertEqual(f['markers'],['/data/quasar_activate_adb_quasmodrom','/data/quasar_activate_network_adb'])
