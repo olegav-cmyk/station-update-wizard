@@ -11,6 +11,12 @@ from paths import PACKAGE
 ADB_LOCK=threading.Lock()
 Q='/system/vendor/quasar'
 MODELS={'yandexmini_2':{'name':'Станция Мини 2','compatible':'yandex,mini','max_size':150*1024*1024},'yandexmidi':{'name':'Станция 2','compatible':'yandex,station-midi','max_size':200*1024*1024}}
+EXPERIMENTAL_FULL_CYCLE_MAX=300*1024*1024
+def experimental_full_cycle(platform):
+    try:
+        from model_adapters import MODELS as EXPERIMENTAL
+    except Exception:return False
+    return bool(EXPERIMENTAL.get(platform,{}).get('full_cycle'))
 UPLOAD_CHUNK=2*1024*1024
 SPACE_RESERVE=6*1024*1024
 def archival_binary(path):
@@ -55,7 +61,7 @@ def save(path,data):
         try:temp.unlink(missing_ok=True)
         except OSError:pass
 def version(value):
-    require(isinstance(value,str) and re.fullmatch(r'0\.\d+\.\d+\.\d+\.\d+\.\d{8}\.\d+',value),'Неизвестный формат полной версии прошивки.')
+    require(isinstance(value,str) and re.fullmatch(r'\d+(?:\.\d+){3,4}\.\d{8}(?:\.\d+)?',value),'Неизвестный формат полной версии прошивки.')
     return tuple(map(int,value.split('.')))
 def validate_host(host,field='колонки'):
     try:ip=ipaddress.ip_address(host)
@@ -85,9 +91,13 @@ def restore_endpoint(fresh,old):
     return json.dumps(d,ensure_ascii=False,indent=2).encode()+b'\n'
 
 def verify_package(path,platform,crc_expected=None):
-    """Read-only validation of CRC32, signed description, hashes and known NAND layout."""
-    require(platform in MODELS,'Эта платформа пока не поддерживается для установки.')
-    path=Path(path);require(1024<path.stat().st_size<=MODELS[platform]['max_size'],'Неверный размер OTA.')
+    """Validate CRC32/SWUpdate package; experimental full-cycle skips the PC signature check."""
+    experimental=platform not in MODELS
+    if experimental:
+        require(experimental_full_cycle(platform),'Эта платформа пока не поддерживается для установки.')
+        limit=EXPERIMENTAL_FULL_CYCLE_MAX
+    else:limit=MODELS[platform]['max_size']
+    path=Path(path);require(1024<path.stat().st_size<=limit,'Неверный размер OTA.')
     crc=0
     with path.open('rb') as f:
         while chunk:=f.read(1024*1024):crc=zlib.crc32(chunk,crc)
@@ -113,6 +123,12 @@ def verify_package(path,platform,crc_expected=None):
             if name=='TRAILER!!!':break
         else:raise WizardError('Слишком много компонентов OTA.')
     require('TRAILER!!!' in entries and set(metadata)=={'sw-description','sw-description.sig'},'Нет описания, подписи или окончания OTA.')
+    if experimental:
+        desc=metadata['sw-description'].decode('utf-8','replace')
+        pairs=re.findall(r'filename\s*=\s*"([^"]+)"\s*;\s*sha256\s*=\s*"([0-9a-f]{64})"',desc)
+        require(pairs and all(n in entries and entries[n]['sha256']==h for n,h in pairs),'Хеши компонентов не соответствуют описанию OTA.')
+        require({n for n,_ in pairs}<=set(entries)-{'sw-description','sw-description.sig','TRAILER!!!'},'Описание OTA ссылается на неизвестный компонент.')
+        return {'sha256':sha(path),'crc32':crc&0xffffffff,'bytes':total,'signature':'не проверена (экспериментальный полный цикл)','components':len(entries)-1}
     allowed={'sw-description','sw-description.sig','boot.img.encrypt','dt.img.encrypt','flash-nand-copies.sh','rootfs.ubifs','u-boot.bin.encrypt.usb.bl2','u-boot.bin.encrypt.usb.tpl','TRAILER!!!'}
     require(set(entries)==allowed,'Состав OTA изменился. Нужна отдельная проверка; запись заблокирована.')
     key=RSA.import_key((PACKAGE/'keys'/(platform+'.pem')).read_bytes())
@@ -197,6 +213,17 @@ class Device:
             raise
     def identity(self):
         require(self.run('id -u').strip()==b'0','Нужен root SSH.')
+        p=self.p
+        if p.get('experimental_adapter'):
+            from model_adapters import MODELS as EXP,detect,identity as exp_identity
+            key=p['experimental_adapter'];require(key in EXP,'Неизвестная экспериментальная модель.')
+            compatible=self.read('/proc/device-tree/compatible').decode(errors='replace')
+            detected=detect(compatible)
+            require(not detected or detected==key,'Фактическая платформа не совпала с выбранной моделью.')
+            cmd=self.read('/proc/cmdline').decode();device_id=exp_identity(cmd,key)
+            require(device_id and (not p.get('device_id') or device_id==p['device_id']),'IP принадлежит другой колонке. Операция остановлена.')
+            actual=self.read(Q+'/version_full').decode().strip();version(actual)
+            return {'device_id':device_id,'platform':key,'model':EXP[key]['name'],'firmware':actual,'host':p['host'],'bridge':self.run('if test -f /data/opt/quasar-bridge/app/VERSION; then cat /data/opt/quasar-bridge/app/VERSION; fi').decode().strip()}
         cmd=self.run('cat /proc/cmdline').decode();m=re.search(r'(?:^|\s)androidboot\.deviceid=([^\s]+)',cmd);require(m and re.fullmatch(r'[A-Za-z0-9_-]{4,80}',m[1]),'Не удалось прочитать безопасный идентификатор устройства.')
         compatible=self.read('/proc/device-tree/compatible').decode(errors='replace')
         platform='yandexmini_2' if ('mini2' in compatible or 'mini-2' in compatible) else 'yandexmidi' if 'yandex,station-midi' in compatible and 'cucumber' not in compatible else None
@@ -391,7 +418,7 @@ class Coordinator:
         return {'device_id':info['device_id'],'firmware':info['firmware'],'root_adb':True,'ssh':True}
     def download(self,host):
         offer=self.offer(host);info=offer['identity'];data=offer['offer'];dest=self.root/'downloads'/info['platform']/(data['version']+'.swu');dest.parent.mkdir(parents=True,exist_ok=True)
-        part=dest.with_suffix('.part');received=0;limit=MODELS[info['platform']]['max_size']
+        part=dest.with_suffix('.part');received=0;limit=MODELS[info['platform']]['max_size'] if info['platform'] in MODELS else EXPERIMENTAL_FULL_CYCLE_MAX
         try:
             with open_official(data['downloadUrl']) as r,part.open('wb') as f:
                 total=int(r.headers.get('Content-Length','0'));require(not total or total<=limit,'OTA слишком большой.')
@@ -444,8 +471,8 @@ class Coordinator:
         require(not any(j.get('host')==host and j.get('phase') in ['installing','waiting','recovering','interrupted','verify_failed','error'] for j in self.jobs.values()),'Сначала завершите текущее обновление или восстановление этой колонки.')
     def snapshot(self,host,adb_path):
         self.assert_update_idle(host)
-        info=self.inspect(host);offer=self.offer(host);p=self.profiles[host];folder=self.root/'jobs'/uuid.uuid4().hex;folder.mkdir(parents=True)
-        job={'id':folder.name,'host':host,'device_id':info['device_id'],'platform':info['platform'],'before':info['firmware'],'target':offer['offer']['version'],'adb':str(adb_path),'created':time.time()}
+        info=self.inspect(host);offer=self.offer(host);p=self.profiles[host];experimental=bool(p.get('experimental_adapter'));folder=self.root/'jobs'/uuid.uuid4().hex;folder.mkdir(parents=True)
+        job={'id':folder.name,'host':host,'device_id':info['device_id'],'platform':info['platform'],'before':info['firmware'],'target':offer['offer']['version'],'adb':str(adb_path),'created':time.time(),'experimental':experimental}
         self.record(job,'preparing','Проверка root ADB и резервное копирование')
         try:
             adb=ADB(adb_path,host);adb.diagnostics_path=folder/'adb-diagnostics.PRIVATE.json';adb.connect();self.assert_adb_identity(adb,job)
@@ -474,14 +501,15 @@ class Coordinator:
                 (folder/'device.blocked.sh').write_bytes(d.read(Q+'/device_ota_update.sh'))
                 if d.run('if test -f /etc/init.d/S95amneziawg-chatgpt; then echo present; fi').strip():
                     (folder/'amnezia.init').write_bytes(d.read('/etc/init.d/S95amneziawg-chatgpt'))
-                require(b'exit 1' in d.read('/usr/bin/apply_packed_ota') and b'exit 1' in d.read(Q+'/device_ota_update.sh'),'Исходное состояние должно иметь отключённое OTA.')
+                require((experimental or b'exit 1' in d.read('/usr/bin/apply_packed_ota')) and b'exit 1' in d.read(Q+'/device_ota_update.sh'),'Исходное состояние должно иметь отключённое OTA.')
                 require(b'--updatesd' not in d.read(Q+'/launch.json'),'Штатное автоматическое OTA должно быть отключено.')
                 if job['voice_bridge_active']:restore_endpoint((folder/'quasar.before.cfg').read_bytes(),(folder/'quasar.before.cfg').read_bytes())
                 # Locate the original applier for this installation without enabling updatesd.
                 candidates=d.run("find /data/opt -maxdepth 5 -type f -name '*apply_packed_ota*' 2>/dev/null").decode().splitlines()
+                if experimental:candidates.append('/usr/bin/apply_packed_ota')
                 originals=[]
                 for c in candidates:
-                    if not c.startswith('/data/opt/') or not re.fullmatch(r'[a-zA-Z0-9_./-]+',c):continue
+                    if not (c.startswith('/data/opt/') or (experimental and c=='/usr/bin/apply_packed_ota')) or not re.fullmatch(r'[a-zA-Z0-9_./-]+',c):continue
                     raw=d.read(c)
                     if b'fw_setenv boot_to_recovery 1' in raw and b'OTA_FILE_NAME="yandex_io_ota.swu"' in raw:originals.append(raw)
                 require(originals and len({hashlib.sha256(x).hexdigest() for x in originals})==1,'Нет однозначно определённого исходного apply_packed_ota. Укажите/восстановите оригиналы своей прошивки.')

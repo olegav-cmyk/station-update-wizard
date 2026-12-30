@@ -1,5 +1,5 @@
 {
-  "version": "0.9.26",
+  "version": "0.9.27",
   "date": "2026-12-31",
   "platforms": [
     "yandexmini_2",
@@ -7,8 +7,8 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 611,
-  "ui_status_regression_checks": 354,
+  "tests_passed": 615,
+  "ui_status_regression_checks": 363,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
   "application_removal": [
@@ -102,7 +102,8 @@
   "fresh_install_voice_owner_verified": true,
   "experimental_models_revision": 1,
   "experimental_models_hardware_tested": [],
-  "experimental_ota_enabled": false,
+  "experimental_ota_enabled": true,
+  "experimental_full_cycle_enabled": true,
   "experimental_ca_models": [
     "plum",
     "bergamot"
@@ -172,7 +173,7 @@
   "smartphone_hotspot_implemented": true,
   "bootstrap_environment_health_checked": true,
   "bootstrap_missing_base_auto_repair": true,
-  "ui_assertions_passed": 354,
+  "ui_assertions_passed": 363,
   "chatgpt_chat_revision": 1,
   "chatgpt_chat_default": "station",
   "chatgpt_chat_live_context_verified": true,

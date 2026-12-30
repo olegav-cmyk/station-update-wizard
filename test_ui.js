@@ -117,12 +117,12 @@ assert.match(document.getElementById('experimental-root').text,/Откат Ми�
 run("experimentalRollbackAck=selectedHost+':cucumber';dialogHash='';renderStation()");
 assert.equal(document.getElementById('experimental-root').querySelector('button').disabled,false);
 // Experimental routes cannot expose a stable model's firmware controls.
-run("selectedHost='192.168.1.30';state={busy:false,devices:[{host:selectedHost,name:'Fixture Midi',root:true,ssh_connected:true,platform:'cucumber',experimental_program_ready:true,programs_verified:true,profile:{experimental_adapter:'cucumber',experimental_consent:true},programs:[]}],jobs:[],experimental:{models:[{key:'cucumber',name:'Миди',route:'dns',source:'https://github.com/Marker284/yandex-station-extended'}],sessions:{}}};renderStation()");
+run("selectedHost='192.168.1.30';state={busy:false,devices:[{host:selectedHost,name:'Fixture Midi',root:true,ssh_connected:true,platform:'cucumber',experimental_program_ready:true,programs_verified:true,profile:{experimental_adapter:'cucumber',experimental_consent:true},programs:[]}],jobs:[],experimental:{models:[{key:'cucumber',name:'Миди',route:'dns',source:'https://github.com/Marker284/yandex-station-extended',full_cycle:true,full_cycle_warning:'Полный цикл включён теоретически: после OTA возможна потеря Root/SSH.'}],sessions:{}}};renderStation()");
 assert.equal(document.getElementById('experimental-root').hidden,false);
 assert.equal(document.getElementById('root-details').hidden,true);
 assert.equal(document.getElementById('root-nav-link').textContent,'3 · Root и SSH');
 assert.doesNotMatch(document.getElementById('phone-next-step').textContent,/\.369/);
-assert.match(document.getElementById('firmware-actions').text,/ещё не реализовано/);
+assert.match(document.getElementById('firmware-actions').text,/Полный цикл — теоретически/);assert.match(document.getElementById('firmware-actions').text,/подпись пакета на ПК не проверяется/);assert.equal(document.getElementById('update-step-status').textContent,'Полный цикл (теоретически)');
 assert.doesNotMatch(document.getElementById('initial-install-actions').text,/Установить .369/);
 assert.match(document.getElementById('experimental-root').text,/Проверить ADB и модель/);
 assert.match(document.getElementById('experimental-root').text,/Начальный Root ADB — Миди/);
@@ -277,4 +277,9 @@ run("selectedHost='192.168.1.20';state={busy:false,devices:[{host:selectedHost,n
 assert.match(document.getElementById('station-facts').text,/HTTP 503/);
 assert.match(document.getElementById('firmware-actions').text,/HTTP 503/);
 assert.equal(document.getElementById('update-step-status').textContent,'Ошибка проверки');
+run("selectedHost='192.168.1.30';state={busy:false,devices:[{host:selectedHost,name:'Fixture Midi',firmware:'0.369.1.46.4778262955.20261013.160',root:true,ssh_connected:true,platform:'cucumber',experimental_program_ready:true,programs_verified:true,profile:{experimental_adapter:'cucumber',experimental_consent:true},programs:[],update:{hasUpdate:true,version:'0.379.1.10.4923772766.20261207.127'}}],jobs:[],experimental:{models:[{key:'cucumber',name:'Миди',route:'dns',source:'https://github.com/Marker284/yandex-station-extended',full_cycle:true,full_cycle_warning:'Полный цикл включён теоретически.'}],sessions:{}}};dialogHash='';renderStation()");
+assert.match(document.getElementById('firmware-actions').text,/Доступна 0.379/);assert.match(document.getElementById('firmware-actions').querySelector('button').textContent,/Обновить прошивку/);assert.equal(document.getElementById('firmware-actions').querySelector('button').disabled,false);
+run("openUpdate(device())");assert.equal(document.getElementById('update-method').value,'pc');assert.match(document.getElementById('update-description').textContent,/подпись на ПК не проверяется/);
+run("selectedHost='192.168.1.31';state={busy:false,devices:[{host:selectedHost,name:'Fixture Orion',root:true,ssh_connected:true,platform:'orion',experimental_program_ready:true,programs_verified:true,profile:{experimental_adapter:'orion',experimental_consent:true},programs:[],update:{hasUpdate:true,version:'0.380.1.18.4961625632.20261217.128'}}],jobs:[],experimental:{models:[{key:'orion',name:'Станция 3',route:'external-dns',source:'https://github.com/Marker284/yandex-station-extended',full_cycle:false,full_cycle_warning:'Полный цикл не включён.'}],sessions:{}}};dialogHash='';renderStation()");
+assert.match(document.getElementById('firmware-actions').text,/ещё не реализовано/);assert.equal(document.getElementById('update-step-status').textContent,'Нужен модельный OTA-адаптер');
 console.log(uiChecks+' UI assertions passed')})().catch(error=>{console.error(error);process.exitCode=1});

@@ -49,6 +49,23 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t);p=self.fixture(root)
             with patch.object(core,'PACKAGE',root),self.assertRaisesRegex(core.WizardError,'CRC32'):core.verify_package(p,'yandexmini_2',0)
+    def test_experimental_full_cycle_package_skips_pc_signature_with_warning(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);p=self.fixture(root)
+            proof=core.verify_package(p,'cucumber')
+            self.assertIn('не проверена',proof['signature']);self.assertEqual(proof['bytes'],p.stat().st_size)
+    def test_experimental_full_cycle_rejects_tampered_component_and_non_full_model(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);p=self.fixture(root,'component')
+            with self.assertRaisesRegex(core.WizardError,'Хеши'):core.verify_package(p,'cucumber')
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);p=self.fixture(root)
+            with self.assertRaisesRegex(core.WizardError,'поддерживается'):core.verify_package(p,'orion')
+    def test_experimental_identity_uses_profile_adapter_and_accepts_mini1_version(self):
+        d=core.Device.__new__(core.Device);d.p={'host':'192.168.1.20','experimental_adapter':'yandexmini','device_id':'DEV0001'}
+        values={'id -u':b'0','/proc/device-tree/compatible':b'yandex,station-mini\x00amlogic,axg\x00','/proc/cmdline':b'console=ttyS0 androidboot.deviceid=DEV0001','/system/vendor/quasar/version_full':b'1.305.4.16.3237824040.20250721','if test -f /data/opt/quasar-bridge/app/VERSION; then cat /data/opt/quasar-bridge/app/VERSION; fi':b''}
+        d.run=lambda cmd,timeout=40:values[cmd];d.read=lambda path:values[path]
+        info=d.identity();self.assertEqual(info['platform'],'yandexmini');self.assertEqual(info['device_id'],'DEV0001');self.assertEqual(info['firmware'],'1.305.4.16.3237824040.20250721')
 
 class GuardTests(unittest.TestCase):
     def test_urls_deny_non_https_credentials_other_domains(self):

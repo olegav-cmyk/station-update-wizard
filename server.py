@@ -196,12 +196,16 @@ class Application:
                 c.check_adb(host,self.settings['adb']);self.refresh([host]);self.notice='SSH, Root ADB и идентификатор станции подтверждены. Прошивка не запускалась.'
             elif action=='update-station':
                 c.assert_update_idle(host)
+                experimental=bool(c.profiles.get(host,{}).get('experimental_adapter'))
+                if experimental:
+                    from model_adapters import MODELS as EXP
+                    require(EXP.get(c.profiles[host]['experimental_adapter'],{}).get('full_cycle') is True,'Полный цикл для этой экспериментальной модели не включён.')
                 self.event('stage',{'host':host,'message':'Проверка текущей и предлагаемой версии прошивки…'})
                 park=b.get('park_bridge',False);require(isinstance(park,bool),'Неверная настройка переноса Bridge.')
                 target=b.get('confirmation','');info=c.check_update(host);require(info.get('update',{}).get('hasUpdate') and target==info['update']['version'],'Предложение изменилось. Проверьте новую версию в карточке.')
-                self.event('stage',{'host':host,'message':'Скачивание и проверка подписи пакета на ПК…'})
+                self.event('stage',{'host':host,'message':'Скачивание и проверка пакета на ПК…'})
                 c.download(host);job=c.snapshot(host,self.settings['adb'])
-                method=c.install_native if b.get('method','native')=='native' else c.install
+                method=c.install if experimental or b.get('method','native')!='native' else c.install_native
                 if park:method(job['id'],target,park_bridge=True)
                 else:method(job['id'],target)
                 self.refresh([host]);self.notice=job['message'] if job.get('phase')!='complete' or job.get('checks_failed') else 'Обновление и восстановление завершены. OTA выключено.'

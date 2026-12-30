@@ -177,6 +177,12 @@ class ManagerTests(unittest.TestCase):
    adb=Path(tmp)/'adb.exe';adb.touch();m.app.settings['adb']=str(adb);m.app.networks=[{'address':'172.16.1.5'}];m.app.rooting.sessions={};m.app.rooting.start=MagicMock();m.app.router_dns.check=MagicMock();m.app.router_dns.apply=MagicMock()
    with patch('experimental.download_asset') as download,patch('rooting.extract_checked'),patch('experimental.sha',return_value=CATALOG['oauth_sha256']):m.prepare_server(HOST,'172.16.1.5',manual_dns=True)
    self.assertEqual(download.call_count,2);self.assertNotIn('target_dhcp',m.app.rooting.sessions[HOST]);self.assertEqual(m.app.rooting.sessions[HOST]['platform'],'max')
+ def test_full_cycle_flags_match_theoretical_routes(self):
+  from model_adapters import MODELS
+  for key in ['yandexmicro','yandexmini','cucumber','plum','bergamot','pickle','mango']:
+   self.assertTrue(MODELS[key].get('full_cycle'),key);self.assertTrue(MODELS[key].get('full_cycle_warning'))
+  for key in ['orion','saturn','max','station1']:
+   self.assertFalse(MODELS[key].get('full_cycle'),key);self.assertTrue(MODELS[key].get('full_cycle_warning'))
  def test_rollback_requires_ack_and_rejects_models_without_image(self):
   with tempfile.TemporaryDirectory() as tmp:
    m=self.manager(tmp);m.app.coordinator.profiles[HOST]['experimental_adapter']='yandexmicro'
