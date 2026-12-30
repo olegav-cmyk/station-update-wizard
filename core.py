@@ -8,6 +8,7 @@ from Crypto.Hash import SHA256
 from Crypto.Signature import pss
 
 from paths import PACKAGE
+ADB_LOCK=threading.Lock()
 Q='/system/vendor/quasar'
 MODELS={'yandexmini_2':{'name':'Станция Мини 2','compatible':'yandex,mini','max_size':150*1024*1024},'yandexmidi':{'name':'Станция 2','compatible':'yandex,station-midi','max_size':200*1024*1024}}
 UPLOAD_CHUNK=2*1024*1024
@@ -233,7 +234,8 @@ class ADB:
         record={'step':step,'exit_code':code,'reason':reason,'stderr':redacted,'stderr_sha256':hashlib.sha256(text.encode()).hexdigest()}
         return ADBError(step,code,reason,retryable,record)
     def call(self,*args,timeout=35):
-        try:r=subprocess.run([self.exe,'-P','15046',*args],capture_output=True,timeout=timeout,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+        try:
+            with ADB_LOCK:r=subprocess.run([self.exe,'-P','15046',*args],capture_output=True,timeout=timeout,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
         except subprocess.TimeoutExpired:
             error=self.diagnostic(args,None,'');self.note(error.diagnostic);raise error from None
         except OSError as cause:

@@ -8,6 +8,23 @@ HOST='192.168.1.20';ID='FIXTURE';FW='0.369.1.46.4778262943.20261013.299'
 def reply(code=0,out=b'0\n',err=b''):return subprocess.CompletedProcess([],code,out,err)
 
 class ADBPreflightTests(unittest.TestCase):
+    def test_adb_calls_are_serialized_across_inventory_threads(self):
+        import threading,time
+        active=[0];peak=[0];lock=threading.Lock()
+        def fake(*args,**kwargs):
+            with lock:active[0]+=1;peak[0]=max(peak[0],active[0])
+            time.sleep(.02)
+            with lock:active[0]-=1
+            return reply()
+        errors=[]
+        def worker():
+            try:core.ADB('adb',HOST).call('version')
+            except Exception as error:errors.append(error)
+        with patch('core.subprocess.run',side_effect=fake):
+            threads=[threading.Thread(target=worker) for _ in range(4)]
+            for t in threads:t.start()
+            for t in threads:t.join()
+        self.assertEqual(errors,[]);self.assertEqual(peak[0],1)
     def test_healthy_transport_is_checked_without_forced_reconnect(self):
         with patch('core.subprocess.run',return_value=reply()) as run:
             core.ADB('adb',HOST).connect()

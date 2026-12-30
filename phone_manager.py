@@ -113,7 +113,7 @@ class PhoneManager:
         s=self.app.rooting.sessions[host];session=self.sessions[host];folder=Path(session['directory']);root=Path(s['directory']);require(not self.runtime.get(host,{}).get('root') or self.runtime[host]['root'].poll() is not None,'USB Root-сервер уже запущен.')
         for name in ['stop.request','observed.json','phone-listeners.PRIVATE.json']:(root/name).unlink(missing_ok=True)
         save(root/'phone-root.PRIVATE.json',{'token':secrets.token_hex(32),'gate_path':str(folder/'gate.PRIVATE.json')})
-        log=(root/'phone-root.PRIVATE.log').open('ab');cmd=[sys.executable,'--_phone-root','--session',str(root/'session.json')] if getattr(sys,'frozen',False) else [sys.executable,str(PACKAGE/'phone_root.py'),'--session',str(root/'session.json')];process=subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0));log.close();self.runtime.setdefault(host,{})['root']=process
+        log=(root/'phone-root.PRIVATE.log').open('ab');cmd=[sys.executable,'--_phone-root','--session',str(root/'session.json')] if getattr(sys,'frozen',False) else [sys.executable,str(PACKAGE/'phone_root.py'),'--session',str(root/'session.json')];env={**os.environ,'PYINSTALLER_RESET_ENVIRONMENT':'1'} if getattr(sys,'frozen',False) else None;process=subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),env=env);log.close();self.runtime.setdefault(host,{})['root']=process
         for _ in range(100):
             require(process.poll() is None,'Root-сервер USB не запущен. Проверьте phone-root.PRIVATE.log.')
             target=root/'phone-listeners.PRIVATE.json'

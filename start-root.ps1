@@ -1,5 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$Python,[Parameter(Mandatory=$true)][string]$Session,[switch]$Elevated,[switch]$StopICS,[switch]$RestoreICS,[switch]$Frozen)
 $ErrorActionPreference='Stop'
+if ($Frozen) { $env:PYINSTALLER_RESET_ENVIRONMENT='1' }
 if (-not $Elevated) {
     try {
         $rootArgs=@('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$PSCommandPath+'"'),'-Python',('"'+$Python+'"'),'-Session',('"'+$Session+'"'),'-Elevated')

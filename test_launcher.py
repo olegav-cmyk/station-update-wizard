@@ -64,6 +64,12 @@ class EnvironmentRepairTests(unittest.TestCase):
             python=Path(tmp)/'venv/Scripts/python.exe';response=Mock(returncode=0,stdout=json.dumps({'version':[3,14,10],'prefix':str(Path(tmp)/'other'),'base_prefix':str(Path(tmp)/'base')}),stderr='')
             with patch('bootstrap.subprocess.run',return_value=response):self.assertFalse(bootstrap.environment_probe(python)['ok'])
 class BuildExeTests(unittest.TestCase):
+    def test_frozen_helpers_reset_pyinstaller_environment(self):
+        ps=(Path(__file__).resolve().parent/'start-root.ps1').read_text(encoding='utf-8')
+        self.assertIn("if ($Frozen) { $env:PYINSTALLER_RESET_ENVIRONMENT='1' }",ps)
+        self.assertLess(ps.index('PYINSTALLER_RESET_ENVIRONMENT'),ps.index("'--_root-server'"))
+        phone=(Path(__file__).resolve().parent/'phone_manager.py').read_text(encoding='utf-8')
+        self.assertIn("PYINSTALLER_RESET_ENVIRONMENT':'1'",phone)
     def test_frozen_build_bundles_runtime_ssl_patch_certificate(self):
         import ssl
         spec=importlib.util.spec_from_file_location('build_exe_tool',Path(__file__).resolve().parent/'tools'/'build_exe.py');tool=importlib.util.module_from_spec(spec);spec.loader.exec_module(tool)
