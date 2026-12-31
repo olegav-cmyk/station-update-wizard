@@ -71,7 +71,8 @@
       "url": "https://cdnriqbxswemmatxzibl.svc.cdn.yandex.net/yandexmidi/ota/user/49d9c82b-1f52-4349-ae5b-076e59e51084/0.369.1.46.4793639783.20261020.295.zip",
       "fallback_url": "https://quasar.s3.yandex.net/yandexmidi/ota/user/49d9c82b-1f52-4349-ae5b-076e59e51084/0.369.1.46.4793639783.20261020.295.zip",
       "known_factory": [
-        "0.10.1.7.1662768509.20230310.factory-6.factory"
+        "0.10.1.7.1662768509.20230310.factory-6.factory",
+        "0.8.1.56.1200464012.20220131.factory-4.factory"
       ]
     }
   },

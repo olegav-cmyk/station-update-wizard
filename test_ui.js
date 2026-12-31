@@ -216,6 +216,12 @@ assert.match(actualHTML,/раздача интернета временно от
 run("state.settings={router:{type:'xiaomi-stock',address:'192.168.31.1',web_password_saved:true}};settings()");
 assert.equal(document.getElementById('router-type').value,'xiaomi-stock');assert.equal(document.getElementById('xiaomi-web-settings').hidden,false);assert.match(document.getElementById('web-password-status').textContent,/сохранён/);assert.equal(document.getElementById('router-web-password').value,'');
 assert.match(actualHTML,/Пароль администратора веб-интерфейса Xiaomi/);assert.match(actualHTML,/другие устройства не смогут получить или продлить адрес/);assert.match(actualHTML,/id="xiaomi-dhcp-ack" type="checkbox"/);
+assert.match(actualHTML,/Для роутера другой марки \(TP-Link, Keenetic и т\. п\.\) выберите «OpenWrt — SSH»/);
+run("selectedHost='192.168.1.20';state={busy:false,devices:[],settings:{router:{type:'xiaomi-stock',address:'192.168.0.1',web_password_saved:true}},initial_setup:{},root_sessions:{},router_dns:{}};renderInitialSetup({})");
+assert.match(document.getElementById('router-setup-summary').textContent,/\(выбран в настройках\): Xiaomi Router 4A · 192\.168\.0\.1/);
+assert.match(document.getElementById('router-setup-summary').textContent,/OpenWrt — SSH/);
+run("state.settings={router:{type:'openwrt',address:'192.168.0.1',password_saved:true}};renderInitialSetup({})");
+assert.match(document.getElementById('router-setup-summary').textContent,/^Роутер: 192\.168\.0\.1/);
 run("$('router-type').value='openwrt';routerModeFields()");assert.equal(document.getElementById('xiaomi-web-settings').hidden,true);
 // ZTE has its own web login and password labels; no SSH credentials are implied.
 run("state.settings={router:{type:'zte-stock',address:'192.168.1.1',web_login:'owner'}};settings()");

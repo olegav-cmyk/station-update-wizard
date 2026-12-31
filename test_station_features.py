@@ -188,6 +188,16 @@ class RootGuardTests(unittest.TestCase):
         s=self.session();s['approved_factory']=rooting.CATALOG['models']['yandexmini_2']['known_factory'][0]
         for ip,url in [('192.168.1.21',self.url()),(s['station_ip'],self.url().replace('FIXTURE','OTHER')),(s['station_ip'],self.url().replace('yandexmini_2','yandexmidi'))]:self.assertEqual(root_server.request_policy(s,ip,url),'deny')
         self.assertEqual(root_server.request_policy(s,s['station_ip'],self.url('synthetic.factory-0')),'observe');self.assertEqual(root_server.request_policy(s,s['station_ip'],self.url('0.377.1.17')),'observe')
+    def test_midi_factory4_and_factory6_are_known_and_allowed(self):
+        from urllib.parse import urlencode
+        s={'station_ip':'192.168.1.20','device_id':'FIXTURE','platform':'yandexmidi','version':rooting.CATALOG['models']['yandexmidi']['version'],'approved_factory':''}
+        for factory in ['0.8.1.56.1200464012.20220131.factory-4.factory','0.10.1.7.1662768509.20230310.factory-6.factory']:
+            self.assertIn(factory,rooting.CATALOG['models']['yandexmidi']['known_factory'])
+            url='/check_updates?'+urlencode({'device_id':'FIXTURE','platform':'yandexmidi','version':factory})
+            self.assertEqual(root_server.request_policy(s,s['station_ip'],url),'observe')
+            s['approved_factory']=factory;self.assertEqual(root_server.request_policy(s,s['station_ip'],url),'allow')
+        unknown='0.8.1.56.1200464012.20220131.factory-3.factory';s['approved_factory']=unknown
+        self.assertEqual(root_server.request_policy(s,s['station_ip'],'/check_updates?'+urlencode({'device_id':'FIXTURE','platform':'yandexmidi','version':unknown})),'no-update')
     def test_archive_traversal_rejected_even_if_hash_matches(self):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t)/'a.zip'
