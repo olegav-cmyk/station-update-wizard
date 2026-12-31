@@ -169,6 +169,16 @@ class ApplicationApiTests(unittest.TestCase):
             self.assertEqual(app.state()['station_operations'][host]['progress']['received'],25)
             app.coordinator.profile=Mock();app.refresh=Mock();app.work({'action':'profile','profile':{'host':host}})
             self.assertEqual(app.state()['station_operations'][host]['status'],'complete');self.assertFalse(app.state()['busy'])
+    def test_cleanup_warning_keeps_install_complete_and_reaches_notice(self):
+        with tempfile.TemporaryDirectory() as t:
+            app=self.make_app(t);host='192.168.1.20'
+            def install(instance,selected,application,options):instance.warning='Bridge установлен и проверен, но автоматическая очистка установочных остатков не завершена: нет места на ПК.'
+            app.station_operations[host]={'status':'running'};app.tracked_host=host;app.busy=True;app.operation='install-application';app.operation_host=host
+            with patch('app_install.install_application',side_effect=install),patch.object(app,'refresh'):
+                app.work({'action':'install-application','host':host,'application':'bridge'})
+            self.assertEqual(app.error,'');self.assertIn('Quasar Bridge: установка и проверки завершены.',app.notice);self.assertIn('автоматическая очистка установочных остатков не завершена',app.notice)
+            saved=json.loads((app.private/'station-operations.json').read_text(encoding='utf-8'))[host]
+            self.assertEqual(saved['status'],'complete');self.assertIn('автоматическая очистка',saved['warning']);self.assertIn('автоматическая очистка',saved['message']);self.assertFalse(app.busy)
     def test_settings_state_hides_router_secret_and_fills_gateway(self):
         from server import Application
         with tempfile.TemporaryDirectory() as t,patch.object(configuration.Configuration,'autofill'),patch('server.subnets',return_value=[{'name':'LAN','address':'192.168.1.2','gateway':'192.168.1.1','cidr':'192.168.1.0/24'}]):

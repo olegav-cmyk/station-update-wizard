@@ -47,8 +47,15 @@ def cleanup_installers(app,host,device,active_sha,folder):
             app.event('application',{'host':host,'message':'Bridge проверен. Сохранение на ПК и удаление прежних установочных остатков…'})
             report=clean(app,host,plan['id'],selected);reports.append(report)
             save(folder/'installer-sweep.json',{'complete':False,'batches':reports})
-            require(report.get('removed',0)>0,'Остались занятые установочные файлы; автоматическая очистка остановлена.')
+            require(report.get('removed',0)>0,'Остались занятые установочные файлы.')
         raise WizardError('Слишком много установочных остатков; очистка требует повторной проверки.')
     except Exception as error:
-        save(folder/'installer-sweep.json',{'complete':False,'batches':reports})
-        raise WizardError('Bridge установлен и проверен, но автоматическая очистка установочных остатков не завершена. Непроверенные файлы оставлены; резервные копии находятся на ПК.') from error
+        # The verified Bridge stays installed; the failed sweep is a warning the user can retry.
+        reason=str(error).strip().rstrip('.') or type(error).__name__
+        try:save(folder/'installer-sweep.json',{'complete':False,'batches':reports,'reason':reason})
+        except Exception:pass
+        warning='Bridge установлен и проверен, но автоматическая очистка установочных остатков не завершена: '+reason+'. Непроверенные файлы оставлены; резервные копии находятся на ПК.'
+        previous=getattr(app,'warning','')
+        app.warning=((previous+' ') if isinstance(previous,str) and previous else '')+warning
+        app.event('application',{'host':host,'message':warning})
+        return reports

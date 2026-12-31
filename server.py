@@ -43,7 +43,7 @@ class Application:
         from experimental import ExperimentalModels
         from phone_manager import PhoneManager
         self.private=Path(private);secure_directory(self.private);self.configuration=Configuration(self.private,configuration_path);self.settings=self.configuration.data
-        self.token=secrets.token_urlsafe(32);self.session_token=secrets.token_urlsafe(32);self.login_codes={};self.mutex=threading.RLock();self.busy=False;self.operation='';self.error='';self.progress={};self.discovered={};self.notice='Найдите станции — проверки выполнятся автоматически';self.networks=subnets()
+        self.token=secrets.token_urlsafe(32);self.session_token=secrets.token_urlsafe(32);self.login_codes={};self.mutex=threading.RLock();self.busy=False;self.operation='';self.error='';self.warning='';self.progress={};self.discovered={};self.notice='Найдите станции — проверки выполнятся автоматически';self.networks=subnets()
         self.operation_host='';self.tracked_host=''
         operations=self.private/'station-operations.json'
         self.station_operations=json.loads(operations.read_text(encoding='utf-8')) if operations.exists() else {}
@@ -141,7 +141,7 @@ class Application:
                 if provider in self.settings.get('api_providers',{}):break
         return result
     def work(self,b):
-        c=self.coordinator;action=b['action'];host=b.get('host','');keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','cancel-native','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','experimental-ssh','experimental-root-boot','experimental-root-restore','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','experimental-rollback','phone-home-check','phone-stop','phone-recover','bridge-build','bridge-build-install']
+        c=self.coordinator;action=b['action'];host=b.get('host','');self.warning='';keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','cancel-native','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','experimental-ssh','experimental-root-boot','experimental-root-restore','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','experimental-rollback','phone-home-check','phone-stop','phone-recover','bridge-build','bridge-build-install']
         if keep_awake:
             import ctypes
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
@@ -357,10 +357,11 @@ class Application:
             self.notice='Операция не завершена; повторная прошивка не выполняется.'
         finally:
             if keep_awake:ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+            if not self.error and self.warning:self.notice=(self.notice+' '+self.warning).strip()
             with self.mutex:
                 try:
                     if self.tracked_host:
-                        result=self.station_operations[self.tracked_host];result.update(status='error' if self.error else 'complete',error=self.error,message=self.error or self.notice,updated=time.time(),finished=time.time())
+                        result=self.station_operations[self.tracked_host];result.update(status='error' if self.error else 'complete',error=self.error,warning=self.warning,message=self.error or self.notice,updated=time.time(),finished=time.time())
                         save(self.private/'station-operations.json',self.station_operations)
                 finally:self.busy=False;self.operation='';self.operation_host='';self.tracked_host=''
     def install_tools(self):

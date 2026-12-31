@@ -16,21 +16,31 @@ class StagingTests(unittest.TestCase):
             self.assertTrue(json.loads((Path(tmp)/'installer-sweep.json').read_text())['complete'])
     def test_sweep_does_not_repeat_occupied_files_or_roll_back_bridge(self):
         with tempfile.TemporaryDirectory() as tmp:
-            d=self.device();d.identity.return_value={'device_id':'fixture'};app=Mock();app.coordinator.jobs={}
+            d=self.device();d.identity.return_value={'device_id':'fixture'};app=Mock();app.coordinator.jobs={};app.warning=''
             with patch('cleanup.preview',return_value={'id':'plan','files':[{'path':'occupied-fixture','category':'Неиспользуемая копия программы'}]}),patch('cleanup.clean',return_value={'removed':0,'skipped':1}) as clean:
-                with self.assertRaisesRegex(WizardError,'Bridge установлен и проверен'):cleanup_installers(app,'host',d,SHA,Path(tmp))
-            self.assertEqual(clean.call_count,1);self.assertFalse(json.loads((Path(tmp)/'installer-sweep.json').read_text())['complete'])
+                reports=cleanup_installers(app,'host',d,SHA,Path(tmp))
+            self.assertEqual(reports,[{'removed':0,'skipped':1}]);self.assertEqual(clean.call_count,1)
+            sweep=json.loads((Path(tmp)/'installer-sweep.json').read_text());self.assertFalse(sweep['complete']);self.assertIn('занятые',sweep['reason'])
+            self.assertIn('Bridge установлен и проверен',app.warning);self.assertIn('занятые',app.warning)
+            self.assertEqual(app.event.call_args.args[1]['message'],app.warning)
             self.assertFalse(any('control.sh stop' in c.args[0] for c in d.run.call_args_list))
+    def test_endless_leftovers_stop_after_ten_batches_with_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=self.device();d.identity.return_value={'device_id':'fixture'};app=Mock();app.coordinator.jobs={};app.warning=''
+            with patch('cleanup.preview',return_value={'id':'plan','files':[{'path':'endless-fixture','category':'Установочный архив Bridge'}]}),patch('cleanup.clean',return_value={'removed':1,'skipped':0}) as clean:
+                cleanup_installers(app,'host',d,SHA,Path(tmp))
+            self.assertEqual(clean.call_count,10);self.assertIn('Слишком много',app.warning);self.assertFalse(json.loads((Path(tmp)/'installer-sweep.json').read_text())['complete'])
     def test_unhealthy_bridge_never_starts_automatic_sweep(self):
         with tempfile.TemporaryDirectory() as tmp,patch('cleanup.preview') as preview,patch('cleanup.clean') as clean:
             with self.assertRaises(WizardError):cleanup_installers(Mock(),'host',self.device(health='bad'),SHA,Path(tmp))
             preview.assert_not_called();clean.assert_not_called()
     def test_archive_failure_is_reported_without_committing_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
-            d=self.device();d.identity.return_value={'device_id':'fixture'};app=Mock();app.coordinator.jobs={}
+            d=self.device();d.identity.return_value={'device_id':'fixture'};app=Mock();app.coordinator.jobs={};app.warning=''
             with patch('cleanup.preview',return_value={'id':'plan','files':[{'path':'fixture','category':'Установочный архив Bridge'}]}),patch('cleanup.clean',side_effect=WizardError('archive-failed')):
-                with self.assertRaisesRegex(WizardError,'Bridge установлен и проверен'):cleanup_installers(app,'host',d,SHA,Path(tmp))
-            self.assertFalse(json.loads((Path(tmp)/'installer-sweep.json').read_text())['complete'])
+                cleanup_installers(app,'host',d,SHA,Path(tmp))
+            sweep=json.loads((Path(tmp)/'installer-sweep.json').read_text());self.assertFalse(sweep['complete'])
+            self.assertIn('archive-failed',sweep['reason']);self.assertIn('archive-failed',app.warning);self.assertIn('Bridge установлен и проверен',app.warning)
     def device(self,health='ok',digest=SHA,ota=b'0',result=b'STAGE_REMOVED'):
         d=Mock();d.run.side_effect=lambda cmd,**kw:json.dumps({'status':health}).encode() if 'healthz' in cmd else (digest+' active').encode() if cmd.startswith('sha256sum ') else ota if cmd=='fw_printenv -n boot_to_recovery' else result
         return d
