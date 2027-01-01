@@ -5,6 +5,7 @@ from core import ADB,Q,WizardError,require,save,validate_host
 from rooting import CATALOG
 
 MODELS={'YNDX-00020':'yandexmini_2','YNDX-00021':'yandexmini_2','YNDX-00051':'yandexmidi'}
+CA_REJECTED_MESSAGE='Прошивка не доверяет сертификату мастера (TLS UNKNOWN_CA): локальный HTTPS-метод на этой сборке не сработает. Если Root/ADB уже доступен, нажмите «Закрепить SSH без прошивки». Если часы колонки стоят на старой дате (factory после сброса), синхронизируйте время и повторите; также проверьте, что IPv6 DNS роутера не обходит ПК. Иначе нужна сборка, доверяющая цепочке eMudhra/AAA, или откат с уже полученным доступом.'
 
 class InitialSetup:
     def __init__(self,app):
@@ -25,30 +26,35 @@ class InitialSetup:
     def public(self,roots=None):
         roots=self.app.rooting.public() if roots is None else roots;out={}
         for host in self.app.coordinator.profiles:
-            p,d,platform,device_id=self.target(host);s=roots.get(host,{})
+            p,d,platform,device_id=self.target(host);s=roots.get(host,{});factory=s.get('factory','')
             supported=platform in CATALOG['models'];version=CATALOG['models'][platform]['version'] if supported else ''
             done=d.get('root') is True and d.get('ssh_connected') is True
-            if s.get('listening') and s.get('factory') and s.get('factory')!=s.get('version'):done=False
+            if s.get('listening') and factory and factory!=s.get('version'):done=False
             identity=bool(re.fullmatch(r'[A-Za-z0-9_-]{4,80}',device_id or ''))
             prepare_reason=('Сначала сохраните модель, IP и идентификатор станции в шаге 1.' if not identity else 'Первичная установка Root для этой модели пока не поддержана.' if not supported else '')
             if s.get('approved_factory') or s.get('streaming'):prepare_reason='Установка уже разрешена. Используйте продолжение установки в шаге 3.'
+            ca_rejected=bool(s.get('ca_rejected'));factory_unknown=bool(supported and factory and not s.get('factory_supported'))
             reason=''
             if not supported or not identity:reason=prepare_reason
             elif done:reason='Root и SSH уже работают — этот шаг можно пропустить.'
             elif not s.get('listening'):reason='В шаге 1 нажмите «Подготовить установку .369»: мастер сам запустит передачу прошивки и настроит DNS.'
             elif not s.get('helper_current'):reason='Повторите подготовку в шаге 1, чтобы обновить локальный сервер.'
             elif s.get('approved_factory'):reason='Установка уже разрешена. Дождитесь загрузки или нажмите «Продолжить установку».'
-            elif not s.get('factory'):reason='Ожидается запрос заводской прошивки от станции. Завершите настройку в шаге 2. Если уже настроили её, переподключите Wi-Fi без нового заводского сброса.'
-            elif not s.get('factory_supported'):reason='Эта заводская прошивка пока не поддержана. Запись заблокирована: '+s['factory']
+            elif ca_rejected:reason=CA_REJECTED_MESSAGE
+            elif not factory:reason='Ожидается запрос заводской прошивки от станции. Завершите настройку в шаге 2. Если уже настроили её, переподключите Wi-Fi без нового заводского сброса.'
+            elif factory_unknown:reason='Заводская прошивка '+factory+' не проверялась мастером. Установку .369 можно разрешить только отдельной галочкой о риске.'
             elif s.get('streaming'):reason='Идёт передача прошивки. Не отключайте питание.'
             wants_dhcp=s.get('transport')!='phone-usb' and self.app.settings.get('router',{}).get('type') in ['xiaomi-stock','zte-stock']
             network_ready=not wants_dhcp or bool(s.get('dhcp_ready') and self.app.router_dns.sessions.get(host,{}).get('status')=='configured')
             if wants_dhcp and s.get('listening') and not network_ready and not done and not s.get('approved_factory') and not s.get('streaming'):reason='Повторите подготовку в шаге 1: нужен локальный сервер с временным DHCP.'
+            can_unknown_install=bool(factory_unknown and not ca_rejected and s.get('listening') and s.get('helper_current') and network_ready and not s.get('approved_factory') and not s.get('streaming') and not done)
             out[host]={'supported':supported,'platform':platform,'target':version,'pc_ip':self.pc_address(host),'network_method':self.plans.get(host,{}).get('network_method','router'),
                 'done':done,'manual_dns':bool(self.plans.get(host,{}).get('manual_dns')),'prepare_reason':prepare_reason,'can_prepare':not prepare_reason,
-                'install_reason':reason,'can_install':not reason,'can_finish':bool(s.get('adb_available') and not s.get('streaming') and not done),
+                'install_reason':reason,'can_install':bool(not reason and not factory_unknown),'can_unknown_install':can_unknown_install,'factory_unknown':factory_unknown,
+                'ca_rejected':ca_rejected,'ca_reason':CA_REJECTED_MESSAGE if ca_rejected else '', 'can_existing_finish':bool(ca_rejected and not s.get('streaming') and not done),
+                'can_finish':bool(s.get('adb_available') and not s.get('streaming') and not done),
                 'can_resume':bool(s.get('approved_factory') and not done),
-                'prepared':bool(s.get('listening') and s.get('helper_current') and network_ready),'factory':s.get('factory',''),
+                'prepared':bool(s.get('listening') and s.get('helper_current') and network_ready),'factory':factory,
                 'message':self.plans.get(host,{}).get('message',''),'phase':self.plans.get(host,{}).get('phase','idle')}
         return out
     def set(self,host,**values):
@@ -86,11 +92,21 @@ class InitialSetup:
                 app.router_dns.check(host);app.router_dns.apply(host)
         message=('Образ .369 и передача готовы. Назначьте DNS '+lan_ip+' только этой станции, затем перейдите к шагу 2.' if manual_dns else 'Образ .369 проверен, локальный сервер запущен, DNS этой станции настроен. Перейдите к шагу 2. Запись начнётся только по кнопке в шаге 3.')
         self.set(host,phase='prepared',message=message)
-    def install(self,host,factory,confirmation,ack):
-        status=self.public().get(host,{});require(status.get('can_install'),status.get('install_reason') or 'Подготовьте установку в шаге 1.')
-        self.app.rooting.approve(host,factory,confirmation,ack)
+    def install(self,host,factory,confirmation,ack,factory_ack=False):
+        status=self.public().get(host,{});require(status.get('can_install') or (status.get('can_unknown_install') and factory_ack is True),status.get('install_reason') or 'Подготовьте установку в шаге 1.')
+        self.app.rooting.approve(host,factory,confirmation,ack,factory_ack)
         self.set(host,phase='installing',target=confirmation,message='Установка .369 разрешена. Ждём скачивания станцией и загрузки Root. Питание не отключать.')
         self.wait_and_finish(host)
+    def finish_existing(self,host):
+        p,d,platform,device_id=self.target(host);require(platform in CATALOG['models'],'Модель не поддержана для закрепления SSH.')
+        require(not self.public().get(host,{}).get('done'),'Root и SSH уже работают.')
+        adb=ADB(self.app.settings['adb'],host);adb.connect();require(adb.shell('id -u').strip()==b'0','Нужен уже доступный Root ADB (uid=0). Включите Root ADB в станции или используйте установку .369.')
+        self.set(host,phase='installing',message='Root ADB уже доступен. Закрепляем SSH и отключаем OTA без повторной прошивки.')
+        try:
+            self.app.rooting.finish(host);self.app.refresh([host])
+            self.set(host,phase='complete',message='SSH закреплён и OTA отключено на уже доступном Root ADB; прошивка не передавалась.')
+        except Exception as error:
+            self.set(host,phase='interrupted',message='Не удалось закрепить SSH на существующем Root: '+str(error)[:300]);raise
     def resume(self,host):
         require(self.public().get(host,{}).get('can_resume'),'Нет ранее разрешённой установки для продолжения.')
         self.set(host,phase='installing',message='Продолжаем ожидание загрузки .369 и закрепление SSH. Повторное разрешение прошивки не выдаётся.')
@@ -109,6 +125,7 @@ class InitialSetup:
         try:
             while time.monotonic()<deadline:
                 s=self.app.rooting.public().get(host,{})
+                if s.get('ca_rejected') and not s.get('streaming'):raise WizardError(CA_REJECTED_MESSAGE)
                 if s.get('adb_available') and not s.get('streaming') and self.ready(host):
                     self.set(host,message='Станция загрузила .369. Сохраняем оригиналы, закрепляем Root и SSH, отключаем OTA и проверяем перезагрузку.')
                     self.app.rooting.finish(host);self.app.refresh([host])
@@ -120,5 +137,6 @@ class InitialSetup:
                 time.sleep(2)
             raise WizardError('За 12 минут загрузка .369 не подтверждена. Проверьте питание и сеть, затем нажмите «Продолжить установку». Новая запись автоматически не разрешается.')
         except Exception:
-            self.set(host,phase='interrupted',message='Установка требует проверки. Сохранены оригиналы и состояние; используйте продолжение установки или дополнительные настройки.')
+            ca=self.app.rooting.public().get(host,{}).get('ca_rejected')
+            self.set(host,phase='interrupted',message=CA_REJECTED_MESSAGE if ca else 'Установка требует проверки. Сохранены оригиналы и состояние; используйте продолжение установки или дополнительные настройки.')
             raise

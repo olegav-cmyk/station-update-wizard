@@ -82,7 +82,7 @@ def run(path):
                     conn.settimeout(10);conn=context.wrap_socket(conn,server_side=True);conn.settimeout(None)
                 return conn,(s['station_ip'],addr[1])
             except Exception as error:
-                publish(last_ingress_error=type(error).__name__,last_ingress_reason=str(getattr(error,'reason',''))[:100]);conn.close();raise OSError('Unauthorized phone ingress') from None
+                publish(last_ingress_error=type(error).__name__,last_ingress_reason=str(getattr(error,'reason',''))[:100],last_ingress_at=time.time(),last_ingress_peer=str(addr[0]));conn.close();raise OSError('Unauthorized phone ingress') from None
     servers=[]
     try:
         for tls in [False,True]:

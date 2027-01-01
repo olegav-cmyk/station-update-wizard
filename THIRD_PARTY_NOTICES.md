@@ -14,6 +14,10 @@
   `vendor/root/ORION-SSH-NOTICE.md`.
 - lite-kit: MIT, исходники скачиваются по закреплённому коммиту; в архив не входят
   прошивки Яндекса. `vendor/root/LITE-KIT-LICENSE`, `NOTICE.md`, `manifest.json`.
+- AliceBridge backend v1.1 (4PDA, Xakep1993; основа lite-kit): MIT, `ota_format.py`
+  адаптирован для проверки структуры ZIP/CPIO/SWUpdate/XZ; зеркала образов взяты из
+  `firmware/catalog.json` lite-kit и архива `Marker284/yse-firmware` (размер и
+  SHA-256 по-прежнему закреплены в `vendor/root/manifest.json`).
 - AmneziaWG userspace proxy: лицензия WireGuard/AmneziaWG и зависимости MIT/BSD/
   Apache; полные тексты и закреплённые версии — `vendor/amnezia/LICENSE-*`,
   `NOTICE.md`, `manifest.json`. Это проверенная пользовательская сборка,

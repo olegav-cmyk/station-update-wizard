@@ -1,5 +1,5 @@
 """Elevated, target-restricted wrapper around a pinned third-party root server."""
-import argparse,importlib.util,json,os,re,socket,subprocess,sys,threading,time,urllib.parse
+import argparse,importlib.util,json,os,re,socket,ssl,subprocess,sys,threading,time,urllib.parse
 from pathlib import Path
 from core import save,require,sha,validate_host
 from rooting import CATALOG,ASSETS
@@ -33,7 +33,7 @@ def request_policy(session,client,path):
         version=q.get('version',[''])[0]
         if version==session['version']:return 'no-update'
         if not session.get('approved_factory') or version!=session['approved_factory']:return 'observe'
-        if version not in CATALOG['models'][session['platform']]['known_factory']:return 'no-update'
+        if version not in CATALOG['models'][session['platform']]['known_factory'] and not session.get('factory_ack'):return 'no-update'
     if 'get_sync_info' in parsed.path and q.get('device_id')!=[session['device_id']]:return 'deny'
     if parsed.path.startswith('/ota/') and not session.get('approved_factory'):return 'deny'
     return 'allow'
@@ -71,6 +71,8 @@ def run(path):
         def handle_request(self):
             try:current=json.loads(path.read_text(encoding='utf-8'))
             except Exception:self._send_json(b'{"error":"configuration_unavailable"}',code=503);return
+            parsed=urllib.parse.urlsplit(self.path)
+            if parsed.path in ('/generate_204','/gen_204'):publish(last_generate_204=time.time())
             decision=request_policy(current,self.client_address[0],self.path)
             if decision=='deny':
                 publish(last_denied_request=time.time())
@@ -94,6 +96,24 @@ def run(path):
             finally:
                 with lock:active-=1;publish(streaming=active>0,message='Передача завершена или прервана клиентом. Дождитесь загрузки и проверьте Root ADB.')
     module.EquasarHandler=Guarded
+    def run_https_logged(cert_file,key_file,port=443):
+        try:
+            ctx=ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            try:ctx.minimum_version=ssl.TLSVersion.TLSv1;ctx.set_ciphers('DEFAULT@SECLEVEL=0')
+            except (AttributeError,ValueError,ssl.SSLError):pass
+            ctx.load_cert_chain(certfile=cert_file,keyfile=key_file)
+            class TLSServer(module.ReusableServer):
+                def get_request(self):
+                    sock,addr=self.socket.accept()
+                    try:
+                        sock.settimeout(10);conn=ctx.wrap_socket(sock,server_side=True);conn.settimeout(None);return conn,addr
+                    except Exception as error:
+                        publish(last_ingress_error=type(error).__name__,last_ingress_reason=str(getattr(error,'reason',''))[:100],last_ingress_at=time.time(),last_ingress_peer=str(addr[0]))
+                        sock.close();raise OSError('TLS handshake failed') from None
+            httpd=TLSServer((module.BIND_IP,port),module.EquasarHandler);httpd.serve_forever()
+        except Exception as error:
+            print('[!] Ошибка запуска HTTPS на порту',port,':',error,flush=True)
+    module.run_https=run_https_logged
     # The kit is dedicated to one session, containing only the pinned model image.
     mode=session.get('mode')
     if mode=='rollback':

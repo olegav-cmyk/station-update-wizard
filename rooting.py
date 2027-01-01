@@ -3,7 +3,8 @@ import base64,hashlib,json,os,re,shlex,shutil,subprocess,sys,time,urllib.request
 from pathlib import Path
 import paramiko
 from Crypto.PublicKey import RSA
-from core import ADB,Q,WizardError,require,save,sha,validate_host,disable_launch,verify_package,open_official,official_url
+from core import ADB,Q,WizardError,require,save,sha,validate_host,disable_launch,verify_package,open_official,open_firmware,mirror_url,official_url
+from ota_format import validate_ota
 from root_health import assess,process_alive,reachable,HELPER_REVISION,readiness_message
 from windows_ics import lease_status,launcher_failure
 
@@ -21,9 +22,9 @@ def extract_checked(archive,dest):
             target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(z.read(item))
 
 def image_urls(model):
-    urls=[u for u in [model.get('url'),model.get('fallback_url')] if u]
+    urls=[u for u in [model.get('url'),model.get('fallback_url'),*(model.get('mirrors') or [])] if u]
     require(urls,'Для образа Root не задана официальная ссылка.')
-    return list(dict.fromkeys(official_url(u) for u in urls))
+    return list(dict.fromkeys(mirror_url(u) for u in urls))
 
 def download_image(dest,platform,model,host='',event=None,verify=True):
     dest=Path(dest);dest.parent.mkdir(parents=True,exist_ok=True);part=dest.with_suffix('.part');urls=image_urls(model);errors=[];emit=event or (lambda *args:None)
@@ -31,11 +32,13 @@ def download_image(dest,platform,model,host='',event=None,verify=True):
         for url in urls:
             received=0
             try:
-                with open_official(url,timeout=90) as r,part.open('wb') as out:
+                with open_firmware(url,timeout=90) as r,part.open('wb') as out:
                     total=int(r.headers.get('Content-Length') or 0);require(not total or total==model['bytes'],'Сервер отдал образ Root неожиданного размера.')
                     while chunk:=r.read(512*1024):
                         received+=len(chunk);require(received<=model['bytes'],'Образ Root больше ожидаемого размера.');out.write(chunk);emit('download',{'received':received,'total':model['bytes'],'host':host})
                 require(received==model['bytes'] and sha(part)==model['sha256'],'Размер или SHA-256 образа Root не совпал. Запись заблокирована.')
+                try:validate_ota(part)
+                except ValueError as error:raise WizardError('Образ Root повреждён: '+str(error)) from None
                 if verify:verify_package(part,platform)
                 os.replace(part,dest);return url
             except Exception as error:
@@ -73,6 +76,7 @@ class RootManager:
                         phone=getattr(self.app,'phone',None);ready=phone.public()['sessions'].get(host,{}) if phone else {}
                         alive=process_alive(observed.get('pid')) is not False
                         item.update({k:v for k,v in observed.items() if k!='heartbeat'});item.update(listening=bool(observed.get('listening') and ready.get('ready') and alive),streaming=bool(observed.get('streaming') and alive),helper_current=observed.get('helper_revision')==HELPER_REVISION,adb_available=phone.adb_available(host) if phone else False)
+                        item['ca_rejected']='UNKNOWN_CA' in str(item.get('last_ingress_reason','')).upper() or 'TLSV1_ALERT_UNKNOWN_CA' in str(item.get('last_ingress_error','')).upper()
                         result[host]=item;continue
                     cache=getattr(self,'health_cache',{});key=(observed.get('pid'),observed.get('listening'),stat.st_mtime)
                     previous=cache.get(host,{})
@@ -84,6 +88,7 @@ class RootManager:
                     if observed.get('listening') is False and s.get('phase')=='running':s['phase']='stopped';item['phase']='stopped'
                     if s.get('approved_factory') and item.get('listening') and not observed.get('streaming'):item['message']='Передача проверенного образа разрешена. Дождитесь загрузки новой системы и затем закрепите SSH.'
                 except (OSError,ValueError):pass
+            item['ca_rejected']='UNKNOWN_CA' in str(item.get('last_ingress_reason','')).upper() or 'TLSV1_ALERT_UNKNOWN_CA' in str(item.get('last_ingress_error','')).upper()
             item['ics']=lease_status(s['directory'])
             failure=launcher_failure(s['directory'])
             if failure:item['message']=failure
@@ -193,14 +198,15 @@ class RootManager:
             if lease_status(s['directory']).get('phase')=='restored':return
             time.sleep(.5)
         raise WizardError('Восстановление ICS не подтверждено. Проверьте launcher.PRIVATE.log; можно повторить кнопку восстановления.')
-    def approve(self,host,factory,confirmation,ack):
+    def approve(self,host,factory,confirmation,ack,factory_ack=False):
         s=self.sessions[host];require(s.get('mode') not in ['adb-only','rollback'],'Этот сервер не выдаёт прошивки.');require(s['phase']=='running','Root-стенд не запущен.');observed=json.loads((Path(s['directory'])/'observed.json').read_text(encoding='utf-8'))
         live=self.public().get(host,{});require(live.get('listening') and live.get('helper_current'),'Перезапустите наблюдение: нужен работающий стенд текущей версии.')
         if s.get('transport')=='phone-usb':require(self.app.phone.admitted(host),'Единственная выбранная колонка и USB-маршрут не подтверждены. Запись запрещена.')
         require(ack is True and confirmation==s['version'],'Подтвердите последствия сброса и полную версию образа.')
         require(factory==observed.get('factory') and observed.get('device_id')==s['device_id'] and observed.get('platform')==s['platform'],'Нет подтверждённого запроса выбранной колонки.')
-        require(factory in CATALOG['models'][s['platform']]['known_factory'],'Эта заводская версия не проверена. Автоматическая запись запрещена.')
-        s['approved_factory']=factory;save(Path(s['directory'])/'session.json',s);s['message']='Разрешена передача проверенного образа только выбранной колонке. Не выключайте питание.'
+        known=factory in CATALOG['models'][s['platform']]['known_factory']
+        require(known or factory_ack is True,'Эта заводская версия не проверена. Для записи подтвердите риск отдельной галочкой.')
+        s['approved_factory']=factory;s['factory_ack']=not known;save(Path(s['directory'])/'session.json',s);s['message']=('Разрешена передача проверенного образа только выбранной колонке. Не выключайте питание.' if known else 'Разрешена передача .369 для НЕПРОВЕРЕННОЙ заводской сборки: только выбранной колонке и на ваш риск. Не выключайте питание.')
     def stop(self,host):
         s=self.sessions[host];observed=self.public().get(host,{})
         require(not observed.get('streaming'),'Передача прошивки идёт: остановка стенда сейчас запрещена.')

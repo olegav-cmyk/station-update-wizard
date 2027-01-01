@@ -69,7 +69,7 @@ class InitialSetupTests(unittest.TestCase):
     def test_explicit_install_passes_exact_confirmation_before_waiting(self):
         self.enabled()
         with patch.object(self.flow,'wait_and_finish') as wait:self.flow.install(HOST,'factory',TARGET,True)
-        self.root.approve.assert_called_once_with(HOST,'factory',TARGET,True);wait.assert_called_once_with(HOST)
+        self.root.approve.assert_called_once_with(HOST,'factory',TARGET,True,False);wait.assert_called_once_with(HOST)
     def test_rejected_confirmation_never_starts_wait_or_finish(self):
         self.enabled();self.root.approve.side_effect=WizardError('Подтвердите установку')
         with patch.object(self.flow,'wait_and_finish') as wait,self.assertRaises(WizardError):self.flow.install(HOST,'factory','wrong',False)

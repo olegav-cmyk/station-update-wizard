@@ -141,7 +141,7 @@ class Application:
                 if provider in self.settings.get('api_providers',{}):break
         return result
     def work(self,b):
-        c=self.coordinator;action=b['action'];host=b.get('host','');self.warning='';keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','cancel-native','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','experimental-ssh','experimental-root-boot','experimental-root-restore','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','experimental-rollback','phone-home-check','phone-stop','phone-recover','bridge-build','bridge-build-install']
+        c=self.coordinator;action=b['action'];host=b.get('host','');self.warning='';keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','cancel-native','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','initial-finish-existing','experimental-ssh','experimental-root-boot','experimental-root-restore','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','experimental-rollback','phone-home-check','phone-stop','phone-recover','bridge-build','bridge-build-install']
         if keep_awake:
             import ctypes
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
@@ -278,13 +278,16 @@ class Application:
                     self.initial_setup.prepare(host,b.get('lan_ip',''),b.get('manual_dns',False),b.get('stop_ics',False))
                 self.notice=self.initial_setup.plans[host]['message']
             elif action=='root-ics-restore':self.rooting.restore_ics(host);self.notice='Служба ICS восстановлена.'
-            elif action=='initial-install':self.initial_setup.install(host,b.get('factory'),b.get('confirmation'),b.get('ack'));self.notice=self.initial_setup.plans[host]['message']
+            elif action=='initial-install':self.initial_setup.install(host,b.get('factory'),b.get('confirmation'),b.get('ack'),b.get('factory_ack') is True);self.notice=self.initial_setup.plans[host]['message']
             elif action=='initial-resume':self.initial_setup.resume(host);self.notice=self.initial_setup.plans[host]['message']
+            elif action=='initial-finish-existing':self.initial_setup.finish_existing(host);self.notice=self.initial_setup.plans[host]['message']
             elif action=='initial-check':
                 self.refresh([host])
                 setup=self.initial_setup.public().get(host,{})
                 if not (setup.get('done') or setup.get('prepared') and setup.get('factory')):
                     root=self.rooting.public().get(host,{})
+                    if root.get('ca_rejected') or setup.get('ca_rejected'):
+                        raise WizardError(setup.get('ca_reason') or root.get('ca_reason') or 'Прошивка не доверяет сертификату мастера (TLS UNKNOWN_CA).')
                     if not setup.get('prepared'):
                         reason=setup.get('install_reason') or 'Повторите подготовку в шаге 1.'
                         raise WizardError(('Запрос станции получен, но локальный сервер подготовки не готов. ' if setup.get('factory') else 'Локальный сервер подготовки не готов. ')+reason)
@@ -326,7 +329,7 @@ class Application:
             elif action=='root-prepare':self.rooting.prepare(host,b['platform'],b['device_id'],b['lan_ip']);self.notice='Образ Root подготовлен и проверен.'
             elif action=='root-start':self.rooting.start(host);self.notice='Root-стенд запущен в режиме наблюдения.'
             elif action=='root-restart':self.rooting.restart_observation(host);self.notice='Наблюдение перезапущено, назначенный DNS сохранён. Прошивка не разрешена.'
-            elif action=='root-approve':self.rooting.approve(host,b['factory'],b['confirmation'],b.get('ack'));self.notice='Прошивка Root разрешена для выбранной колонки.'
+            elif action=='root-approve':self.rooting.approve(host,b['factory'],b['confirmation'],b.get('ack'),b.get('factory_ack') is True);self.notice='Прошивка Root разрешена для выбранной колонки.'
             elif action=='root-finish':self.rooting.finish(host);self.refresh([host]);self.notice='Root и SSH проверены, OTA выключено.'
             elif action in ['router-dns-check','router-dns-apply','router-dns-restore']:
                 self.event('router',{'host':host,'message':'Проверка OpenWrt и настройки DNS выбранной колонки…'})
@@ -411,6 +414,9 @@ def handler(app):
             if route=='/api/test-report' and self.authorised():
                 try:return self.reply(200,app.experimental.report(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('host',[''])[0]))
                 except WizardError as e:return self.reply(400,{'error':str(e)})
+            if route=='/api/diagnostics.zip' and self.authorised():
+                from diagnostics_export import build_zip
+                data=build_zip(app);self.send_response(200);self.send_header('Content-Type','application/zip');self.send_header('Content-Disposition','attachment; filename="station-wizard-diagnostics.zip"');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data);return
             if route.startswith('/assets/'):
                 p=(PACKAGE/'web'/route.lstrip('/')).resolve()
                 if p.is_relative_to((PACKAGE/'web/assets').resolve()) and p.is_file() and p.suffix in ['.js','.css','.png','.svg']:

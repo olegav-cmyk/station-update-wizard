@@ -76,6 +76,19 @@ class OfficialRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,req,fp,code,msg,headers,newurl):
         official_url(newurl);return super().redirect_request(req,fp,code,msg,headers,newurl)
 def open_official(url,timeout=35):return urllib.request.build_opener(OfficialRedirect()).open(official_url(url),timeout=timeout)
+def mirror_url(url):
+    try:return official_url(url)
+    except WizardError:pass
+    p=urllib.parse.urlsplit(url)
+    require(p.scheme=='https' and p.port in (None,443) and not p.username and not p.password and p.hostname,'Ссылка зеркала должна быть HTTPS без учётных данных.')
+    host=p.hostname;path=p.path
+    allowed=(host=='github.com' and path.startswith('/Marker284/yse-firmware/releases/download/pool-2026/')) or host in ('release-assets.githubusercontent.com','objects.githubusercontent.com') or (host=='wlkd.space' and path.startswith('/dl/dump/')) or (host=='dmca.cuddles.rs' and path.startswith('/yandex/')) or (host=='huggingface.co' and path.startswith('/datasets/vypivshiy/iot-quasar-dataset/'))
+    require(allowed,'Ссылка загрузки ведёт на неподтверждённое зеркало.')
+    return url
+class FirmwareRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        mirror_url(newurl);return super().redirect_request(req,fp,code,msg,headers,newurl)
+def open_firmware(url,timeout=90):return urllib.request.build_opener(FirmwareRedirect()).open(mirror_url(url),timeout=timeout)
 def disable_launch(raw):
     d=json.loads(raw);count=0
     for node in d['nodes']:

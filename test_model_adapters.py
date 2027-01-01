@@ -196,7 +196,7 @@ class ManagerTests(unittest.TestCase):
   for key,prefix in [('yandexmicro','0.369.1.46.'),('yandexmini','1.305.4.16.'),('cucumber','0.369.1.46.')]:
    rb=CATALOG['rollback'][key]
    self.assertTrue(rb['version'].startswith(prefix));self.assertGreater(rb['bytes'],50000000);self.assertRegex(rb['sha256'],r'^[0-9a-f]{64}$');self.assertTrue(rb.get('warning'));self.assertTrue(rb.get('title'));self.assertTrue(rb.get('ack'))
-   urls=image_urls(rb);self.assertTrue(urls);self.assertTrue(all('yandex.net' in u for u in urls))
+   urls=image_urls(rb);self.assertTrue(urls);from core import mirror_url;self.assertTrue(all(mirror_url(u)==u for u in urls));self.assertTrue(any('yandex.net' in u for u in urls))
  def test_rollback_prepares_pinned_images_for_lite1_mini1_and_midi(self):
   from rooting import CATALOG
   for key in ['yandexmicro','yandexmini','cucumber']:

@@ -218,14 +218,14 @@ class RootGuardTests(unittest.TestCase):
         data=b'root-fixture';model={'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest(),'url':'https://cdnriqbxswemmatxzibl.svc.cdn.yandex.net/a.zip','fallback_url':'https://quasar.s3.yandex.net/b.zip'}
         response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=None);response.headers={'Content-Length':str(len(data))};response.read=Mock(side_effect=[data,b''])
         events=[]
-        with tempfile.TemporaryDirectory() as t,patch.object(rooting,'open_official',side_effect=[core.WizardError('primary down'),response]) as opened,patch.object(rooting,'verify_package') as verify:
+        with tempfile.TemporaryDirectory() as t,patch.object(rooting,'open_firmware',side_effect=[core.WizardError('primary down'),response]) as opened,patch.object(rooting,'validate_ota',return_value='swupdate-cpio'),patch.object(rooting,'verify_package') as verify:
             dest=Path(t)/'firmware'/'root.zip';url=rooting.download_image(dest,'yandexmini_2',model,'192.168.1.20',lambda *a:events.append(a))
             self.assertEqual(dest.read_bytes(),data);self.assertIn('quasar.s3.yandex.net',url);self.assertEqual(opened.call_count,2);verify.assert_called_once_with(dest.with_suffix('.part'),'yandexmini_2');self.assertTrue(events)
     def test_root_image_download_rejects_hash_mismatch(self):
         data=b'wrong-fixture';model={'bytes':len(data),'sha256':'0'*64,'url':'https://cdnriqbxswemmatxzibl.svc.cdn.yandex.net/a.zip','fallback_url':'https://quasar.s3.yandex.net/b.zip'};responses=[]
         for _ in range(2):
             response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=None);response.headers={'Content-Length':str(len(data))};response.read=Mock(side_effect=[data,b'']);responses.append(response)
-        with tempfile.TemporaryDirectory() as t,patch.object(rooting,'open_official',side_effect=responses),patch.object(rooting,'verify_package'):
+        with tempfile.TemporaryDirectory() as t,patch.object(rooting,'open_firmware',side_effect=responses),patch.object(rooting,'validate_ota',return_value='swupdate-cpio'),patch.object(rooting,'verify_package'):
             dest=Path(t)/'root.zip'
             with self.assertRaisesRegex(core.WizardError,'SHA-256'):rooting.download_image(dest,'yandexmini_2',model)
             self.assertFalse(dest.exists());self.assertFalse(dest.with_suffix('.part').exists())
