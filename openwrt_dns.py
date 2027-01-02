@@ -34,7 +34,7 @@ def station_mac_from_leases(host,expected,leases):
     return next(iter(found))
 
 
-def plan(values,host,station_mac,pc,lan):
+def plan(values,host,station_mac,pc,lan,interface='lan'):
     validate_host(host);validate_host(pc);station_mac=mac(station_mac)
     require(station_mac and not int(station_mac[:2],16)&1 and station_mac!='00:00:00:00:00:00','Нужен проверенный MAC выбранной колонки.')
     require(lan.get('up') is True,'LAN роутера не поднят.')
@@ -59,7 +59,14 @@ def plan(values,host,station_mac,pc,lan):
         for option in words(values.get(oldtag,{}).get('dhcp_option')):
             require(not re.match(r'^(?:6|option:dns-server),',option),'У колонки уже есть DHCP-метка с DNS. Согласуйте эту настройку вручную.')
     after['ip']=host;after['tag']=[*words(after.get('tag')),tag]
-    return [{'name':name,'before':before,'after':after},{'name':tag,'before':None,'after':{'.type':'tag','dhcp_option':['6,'+pc]}}]
+    changes=[{'name':name,'before':before,'after':after},{'name':tag,'before':None,'after':{'.type':'tag','dhcp_option':['6,'+pc]}}]
+    for lan_name,lan_value in values.items():
+        if lan_value.get('.type')!='dhcp' or lan_value.get('interface')!=interface:continue
+        lan_before=section(lan_value);ipv6=lan_before.get('ra') not in [None,'disabled'] or lan_before.get('dhcpv6') not in [None,'disabled']
+        if ipv6 and (str(lan_before.get('dns_service','1'))!='0' or str(lan_before.get('ra_dns','1'))!='0'):
+            changes.append({'name':lan_name,'before':lan_before,'after':{**lan_before,'dns_service':'0','ra_dns':'0'}})
+        break
+    return changes
 
 def restore_plan(values,changes):
     reverse=[]
@@ -127,7 +134,7 @@ finish() {
  rc=$?; trap - EXIT
  if test "$rc" != 0 && test "$changed" = 1; then
   if test "$(sha256sum /etc/config/dhcp | cut -d ' ' -f1)" = "$newsha"; then
-   cp -p STAGE/before /etc/config/dhcp; /etc/init.d/dnsmasq restart || true
+   cp -p STAGE/before /etc/config/dhcp; /etc/init.d/dnsmasq restart || true; if [ -x /etc/init.d/odhcpd ]; then /etc/init.d/odhcpd restart || true; fi
   fi
  fi
  exit "$rc"
@@ -146,6 +153,7 @@ changed=1
 /etc/init.d/dnsmasq restart
 sleep 1
 pidof dnsmasq >/dev/null
+if [ -x /etc/init.d/odhcpd ]; then /etc/init.d/odhcpd restart; sleep 1; fi
 echo DNS_CONFIG_APPLIED
 '''
     (folder/'apply.sh').write_text(script,encoding='utf-8',newline='\n');router.write(stage+'/apply.sh',script.encode())
@@ -193,15 +201,14 @@ class OpenWrtDNS:
             leases=router.run('cat /tmp/dhcp.leases').decode(errors='replace').splitlines()
             station_mac=station_mac_from_leases(host,expected_mac,leases)
             lan_dhcp=[s for s in values.values() if s.get('.type')=='dhcp' and s.get('interface')==interface];require(len(lan_dhcp)==1 and str(lan_dhcp[0].get('ignore','0'))!='1','На этом LAN не подтверждён DHCP-сервер OpenWrt.')
-            changes=plan(values,host,station_mac,root['lan_ip'],lan)
+            changes=plan(values,host,station_mac,root['lan_ip'],lan,interface)
             warnings=[]
-            if lan_dhcp[0].get('ra') not in [None,'disabled'] or lan_dhcp[0].get('dhcpv6') not in [None,'disabled']:warnings.append('IPv6 может выдать другой DNS. Окончательный результат подтверждается запросом колонки к стенду.')
             firewall=router.config('firewall')
             for f in firewall.values():
                 if f.get('.type')=='redirect' and str(f.get('enabled','1'))!='0' and '53' in str(f.get('src_dport','')).split() and (not f.get('src_mac') or station_mac in [mac(x) for x in words(f['src_mac'])]):
                     require(f.get('dest_ip')==root['lan_ip'],'На роутере есть перехват DNS, несовместимый с адресом стенда. Автоматическое изменение firewall не выполняется.')
             fingerprint=router.fingerprint
-        return {'changes':changes,'station_ip':host,'pc_ip':root['lan_ip'],'mac':station_mac,'warnings':warnings,'router_fingerprint':fingerprint,'router_address':app.settings['router']['address'],'router_port':int(app.settings['router'].get('port',22))}
+        return {'changes':changes,'station_ip':host,'pc_ip':root['lan_ip'],'mac':station_mac,'warnings':warnings,'ipv6_dns_disabled':len(changes)>2,'router_fingerprint':fingerprint,'router_address':app.settings['router']['address'],'router_port':int(app.settings['router'].get('port',22))}
     def check(self,host):
         require(self.sessions.get(host,{}).get('status') not in ['applying','configured','restore_required'],'Настройка уже применена или требует возврата. Сначала верните прежний DNS.')
         info=self.inspect(host);self.sessions[host]={**info,'status':'ready','message':'OpenWrt доступен. Можно закрепить IP и назначить IPv4 DNS только выбранной колонке.'};self.persist()
@@ -221,7 +228,7 @@ class OpenWrtDNS:
                 tag=s['changes'][1]['name'].encode()
                 require(any(b'dhcp-host=' in line and s['mac'].encode() in line.lower() and b'set:'+tag in line and s['station_ip'].encode() in line for line in generated.splitlines()),'dnsmasq не подтвердил привязку MAC/IP к DHCP-метке. Выполните возврат DNS.')
                 require(b'dhcp-option=tag:'+tag+b',6,'+s['pc_ip'].encode() in generated,'dnsmasq не подтвердил DNS выбранной колонки. Выполните возврат DNS.')
-            s.update(status='configured',applied_at=time.time(),message='IP закреплён, DNS по DHCPv4 назначен только этой колонке. Параметры вступят в силу при новом DHCP-подключении. Дождитесь запроса к Root-стенду.')
+            s.update(status='configured',applied_at=time.time(),message='IP закреплён, DNS по DHCPv4 назначен только этой колонке.'+(' IPv6 DNS на LAN временно отключён.' if s.get('ipv6_dns_disabled') else '')+' Параметры вступят в силу при новом DHCP-подключении. Дождитесь запроса к Root-стенду.')
         except Exception:s.update(status='restore_required',message='Результат настройки не подтверждён. Выполните возврат DNS перед остановкой стенда.');raise
         finally:self.persist()
     def restore_if_active(self,host):
@@ -233,4 +240,4 @@ class OpenWrtDNS:
             current=router.config('dhcp')
             if all(section(current.get(c['name']))==c['before'] for c in s['changes']):pass
             else:transaction(router,restore_plan(current,s['changes']),Path(s['directory'])/'restore')
-        s.update(status='restored',message='Прежние параметры IP/DNS этой колонки восстановлены.');self.persist()
+        s.update(status='restored',message='Прежние параметры IP/DNS'+(' и IPv6 DNS' if s.get('ipv6_dns_disabled') else '')+' этой колонки восстановлены.');self.persist()

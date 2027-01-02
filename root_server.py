@@ -6,12 +6,61 @@ from rooting import CATALOG,ASSETS
 from root_health import HELPER_REVISION,process_alive,service_checks
 from root_diagnostics import record_failure,merge_observed
 
+NTP_DNS_NAMES={b'ntp.yantp.net',b'pool.ntp.org',*[f'{i}.ru.pool.ntp.org'.encode() for i in range(4)]}
+
+def update_control_payload(path):
+    path=urllib.parse.urlsplit(path).path.lower()
+    if 'allow_update' in path:return b'{"allow":true}'
+    if 'confirm_update' in path:return b'true'
+    return None
+
+def ntp_reply(data,now=None):
+    if not isinstance(data,(bytes,bytearray)) or len(data)<48:return None
+    now=time.time() if now is None else now
+    version=(data[0]>>3)&7
+    if version not in (1,2,3,4):version=4
+    stamp=(int(now)+2208988800).to_bytes(4,'big')+(int((now-int(now))*(1<<32))%(1<<32)).to_bytes(4,'big')
+    reply=bytearray(48)
+    reply[0]=(version<<3)|4;reply[1]=1;reply[2]=data[2] or 6;reply[3]=0xEC
+    reply[12:16]=b'LOCL';reply[16:24]=stamp;reply[24:32]=data[40:48];reply[32:40]=stamp;reply[40:48]=stamp
+    return bytes(reply)
+
+def start_ntp(publish):
+    try:
+        udp=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);udp.bind(('0.0.0.0',123))
+    except OSError as error:
+        publish(ntp_ready=False,ntp_error=type(error).__name__+': '+str(error)[:120]);return None
+    def loop():
+        while True:
+            try:data,addr=udp.recvfrom(128)
+            except OSError:time.sleep(.2);continue
+            reply=ntp_reply(data)
+            if reply:
+                try:udp.sendto(reply,addr)
+                except OSError:pass
+    threading.Thread(target=loop,daemon=True).start();publish(ntp_ready=True,ntp_error='');return udp
+
+def no_root_chain(cert_path,dest):
+    from cryptography import x509
+    blocks=re.findall(rb'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----',Path(cert_path).read_bytes(),re.S)
+    kept=[]
+    for block in blocks:
+        cert=x509.load_pem_x509_certificate(block)
+        if cert.subject==cert.issuer:continue
+        kept.append(block)
+    require(kept,'В сертификате стенда нет цепочки без самоподписанного корня.')
+    Path(dest).write_bytes(b'\n'.join(kept)+b'\n');return str(dest)
+
 def request_policy(session,client,path):
     """Pure guard, also exercised without a station or privileged ports."""
     parsed=urllib.parse.urlsplit(path);q=urllib.parse.parse_qs(parsed.query)
     if client!=session['station_ip']:return 'deny'
     if q.get('device_id') and q['device_id']!=[session['device_id']]:return 'deny'
     if q.get('platform') and q['platform']!=[session['platform']]:return 'deny'
+    if any(k in parsed.path for k in ('allow_update','confirm_update')):
+        if session.get('mode')=='adb-only':return 'no-update'
+        if session.get('mode')=='rollback':return 'allow' if session.get('rollback_ack') is True else 'deny'
+        return 'allow' if session.get('approved_factory') else 'no-update'
     if session.get('mode')=='adb-only':
         if 'check_updates' in parsed.path or 'allow_update' in parsed.path:return 'no-update'
         if parsed.path.startswith('/ota/'):return 'deny'
@@ -20,7 +69,7 @@ def request_policy(session,client,path):
     if session.get('mode')=='rollback':
         if session.get('rollback_ack') is not True:return 'deny'
         path=parsed.path
-        if 'check_updates' in path or 'allow_update' in path:
+        if 'check_updates' in path:
             if q.get('device_id')!=[session['device_id']] or q.get('platform')!=[session['platform']]:return 'no-update'
             if q.get('version',[''])[0]==session['version']:return 'no-update'
             return 'allow'
@@ -28,7 +77,7 @@ def request_policy(session,client,path):
         if path.startswith(prefix):return 'allow' if path[len(prefix):]==session['version']+'.zip' else 'deny'
         if 'get_sync_info' in path and (q.get('device_id')!=[session['device_id']] or (q.get('platform') and q.get('platform')!=[session['platform']])):return 'deny'
         return 'allow'
-    if 'check_updates' in parsed.path or 'allow_update' in parsed.path:
+    if 'check_updates' in parsed.path:
         if q.get('device_id')!=[session['device_id']] or q.get('platform')!=[session['platform']]:return 'no-update'
         version=q.get('version',[''])[0]
         if version==session['version']:return 'no-update'
@@ -67,6 +116,9 @@ def run(path):
     spec=importlib.util.spec_from_file_location('pinned_root_oauth',helper);oauth=importlib.util.module_from_spec(spec);spec.loader.exec_module(oauth)
     os.environ['LOCAL_IP']=session['lan_ip'];os.environ['BUILTIN_DNS']='1';os.environ['SYNC_PROXY']='1'
     module,source=oauth.load_kit(kit);oauth.install_oauth_proxy(module,session);Parent=module.EquasarHandler;active=0
+    module.DNS_NAMES.update(NTP_DNS_NAMES)
+    cert,key=module.find_certificates();require(cert and key,'Не найдены закреплённые сертификаты Root.')
+    chain=no_root_chain(cert,root/'fullchain-no-root.pem');module.find_certificates=lambda:(chain,key)
     class Guarded(Parent):
         def handle_request(self):
             try:current=json.loads(path.read_text(encoding='utf-8'))
@@ -84,6 +136,8 @@ def run(path):
                 if re.fullmatch(r'[A-Za-z0-9_.-]{5,150}',value):publish(factory=value,device_id=current['device_id'],platform=current['platform'],factory_supported=value in CATALOG['models'][current['platform']]['known_factory'],message='Обнаружен запрос выбранной колонки. Запись пока не разрешена.')
                 self._send_json(b'{"hasUpdate":false}');return
             if decision=='no-update':self._send_json(b'{"hasUpdate":false}');return
+            control=update_control_payload(self.path)
+            if control is not None:self._send_json(control);return
             super().handle_request()
         def serve_ota(self,*args,**kwargs):
             nonlocal active
@@ -125,9 +179,12 @@ def run(path):
         model=CATALOG['models'][session['platform']];fw=kit/'firmware'/session['platform']/(model['version']+'.zip')
         require(fw.stat().st_size==model['bytes'] and sha(fw)==model['sha256'],'Образ Root изменился после проверки.')
     rule='StationWizardRoot-'+session['session_id']
+    publish(startup_stage='запуск SNTP для часов колонки',startup_port=123,startup_protocol='UDP')
+    ntp_socket=start_ntp(publish)
     def firewall(delete=False):
         if os.name!='nt':return
-        for label,proto,ports in [('TCP','TCP','53,80,443'),('UDP','UDP','53')]+([('DHCP','UDP','67')] if session.get('target_dhcp') else []):
+        rules=[('TCP','TCP','53,80,443'),('UDP','UDP','53')]+([('DHCP','UDP','67')] if session.get('target_dhcp') else [])+([('NTP','UDP','123')] if ntp_socket else [])
+        for label,proto,ports in rules:
             args=['netsh','advfirewall','firewall',('delete' if delete else 'add'),'rule','name='+rule+'-'+label]
             if not delete:args+=['dir=in','action=allow','protocol='+proto,'localport='+ports,'localip='+('any' if label=='DHCP' else session['lan_ip']),'remoteip='+('any' if label=='DHCP' else session['station_ip']),'profile=any']
             result=subprocess.run(args,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)

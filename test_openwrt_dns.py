@@ -31,6 +31,25 @@ class PlanTests(unittest.TestCase):
     def test_conflicting_existing_tag(self):
         values={**VALUES,'mine':{'.type':'host','mac':MAC,'tag':'old'},'old':{'.type':'tag','dhcp_option':['6,192.168.7.99']}}
         with self.assertRaises(WizardError):plan(values,HOST,MAC,PC,LAN)
+    def test_ipv6_dns_announcement_is_disabled_and_restored(self):
+        values=copy.deepcopy(VALUES);values['lan'].update(ra='server',dhcpv6='server')
+        original=copy.deepcopy(values);changes=plan(values,HOST,MAC,PC,LAN)
+        self.assertEqual(values,original);self.assertEqual(len(changes),3)
+        self.assertEqual(changes[2]['name'],'lan');self.assertEqual(changes[2]['after']['dns_service'],'0');self.assertEqual(changes[2]['after']['ra_dns'],'0')
+        self.assertNotIn('dns_service',changes[2]['before']);self.assertNotIn('ra_dns',changes[2]['before'])
+        current=copy.deepcopy(values)
+        for change in changes:current[change['name']]=copy.deepcopy(change['after'])
+        reverse=restore_plan(current,changes)
+        self.assertEqual(reverse[2]['after'],original['lan'])
+        self.assertIn('delete',batch(reverse,'uci'))
+        self.assertIn('q delete',batch(reverse,'uci'))
+        checked=verify_staged(changes,'uci -c /tmp/config -t /tmp/empty')
+        self.assertIn("get dhcp.lan.dns_service)\" = 0",checked);self.assertIn("get dhcp.lan.ra_dns)\" = 0",checked)
+    def test_ipv6_dns_already_disabled_or_disabled_services_adds_no_change(self):
+        values=copy.deepcopy(VALUES);values['lan'].update(ra='server',dhcpv6='server',dns_service='0',ra_dns='0')
+        self.assertEqual(len(plan(values,HOST,MAC,PC,LAN)),2)
+        values=copy.deepcopy(VALUES);values['lan'].update(ra='disabled',dhcpv6='disabled')
+        self.assertEqual(len(plan(values,HOST,MAC,PC,LAN)),2)
     def test_restore_preserves_unrelated_changes(self):
         c=plan(VALUES,HOST,MAC,PC,LAN);current=copy.deepcopy(VALUES)
         for x in c:current[x['name']]=copy.deepcopy(x['after'])
@@ -100,6 +119,7 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual((folder/'dhcp.before.PRIVATE').read_bytes(),b'original config')
         self.assertIn('trap finish EXIT',script);self.assertIn('sha256sum /etc/config/dhcp',script)
         self.assertIn('test -z "$(uci changes dhcp)"',script);self.assertIn('pidof dnsmasq',script)
+        self.assertIn('/etc/init.d/odhcpd restart',script)
         self.assertNotIn(' -P ',script);self.assertIn('/overrides -t /tmp/station-wizard-dns-',script)
         self.assertIn('/verify get dhcp.sw_host_',script);self.assertIn('test ! -s ',script)
     def test_persisted_verification_precedes_live_copy(self):

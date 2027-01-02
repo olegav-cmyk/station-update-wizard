@@ -3,7 +3,7 @@ import argparse,hmac,importlib.util,json,os,re,ssl,struct,threading,time,urllib.
 from pathlib import Path
 from core import require,save,sha,validate_host
 from rooting import CATALOG
-from root_server import request_policy
+from root_server import request_policy,update_control_payload
 from root_health import HELPER_REVISION
 
 def read_exact(sock,size):
@@ -55,6 +55,8 @@ def run(path):
                 if re.fullmatch(r'[A-Za-z0-9_.-]{5,150}',factory):publish(factory=factory,device_id=current['device_id'],platform=current['platform'],factory_supported=factory in CATALOG['models'].get(current['platform'],{}).get('known_factory',[]),message='Запрос выбранной колонки получен по USB. Запись пока не разрешена.')
                 self._send_json(b'{"hasUpdate":false}');return
             if decision=='no-update':self._send_json(b'{"hasUpdate":false}');return
+            control=update_control_payload(self.path)
+            if control is not None:self._send_json(control);return
             super().handle_request()
         def serve_ota(self,*args,**kwargs):
             nonlocal active

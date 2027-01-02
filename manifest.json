@@ -1,5 +1,5 @@
 {
-  "version": "0.9.32",
+  "version": "0.9.33",
   "date": "2027-01-02",
   "platforms": [
     "yandexmini_2",
@@ -7,7 +7,7 @@
   ],
   "entry": "run-wizard.cmd",
   "python": "3.11+",
-  "tests_passed": 630,
+  "tests_passed": 637,
   "ui_status_regression_checks": 407,
   "safe_cleanup_preview": true,
   "safe_cleanup_hardware_delete_tested": false,
@@ -137,7 +137,7 @@
   "automatic_prior_installer_cleanup_after_bridge": true,
   "bridge_parking_supported": true,
   "bridge_parking_hardware_tested": true,
-  "root_helper_revision": 8,
+  "root_helper_revision": 9,
   "xiaomi_http_only_helper_dhcp_restart_fixed": true,
   "bridge_parking_verified_models": [
     "YNDX-00020",

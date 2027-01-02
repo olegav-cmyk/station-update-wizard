@@ -103,6 +103,7 @@
   "test_setup_account.py",
   "test_startup.ps1",
   "test_station_features.py",
+  "test_station_network.py",
   "test_ui.js",
   "test_v031_features.py",
   "test_wifi_pairing.py",
