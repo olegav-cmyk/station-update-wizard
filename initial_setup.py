@@ -6,6 +6,12 @@ from rooting import CATALOG
 
 MODELS={'YNDX-00020':'yandexmini_2','YNDX-00021':'yandexmini_2','YNDX-00051':'yandexmidi'}
 CA_REJECTED_MESSAGE='Прошивка не доверяет сертификату мастера (TLS UNKNOWN_CA): локальный HTTPS-метод на этой сборке не сработает. Если Root/ADB уже доступен, нажмите «Закрепить SSH без прошивки». Если часы колонки стоят на старой дате (factory после сброса), синхронизируйте время и повторите; также проверьте, что IPv6 DNS роутера не обходит ПК. Иначе нужна сборка, доверяющая цепочке eMudhra/AAA, или откат с уже полученным доступом.'
+CA_REJECTED_FACTORY_MESSAGES={
+ 'yandexmini_2':'Прошивка не доверяет сертификату мастера (TLS UNKNOWN_CA): на сборках после 21.10.2026 (включая 0.372/0.380) локальный HTTPS-метод на этой сборке не сработает. Сделайте заводской сброс Мини 2 (кнопка отключения микрофона при включении питания): recovery загрузит factory-3/factory-4, который доверяет серверу, и мастер сам предложит .299. Если после сброса снова пришла эта сборка или OTA не принимает .299 — не повторяйте сброс, нажмите «Скачать диагностику ZIP» и остановитесь. Проверьте также часы колонки (после factory-сброса бывает 2023 год — синхронизируйте время) и IPv6 DNS роутера. Если Root/ADB уже доступен, нажмите «Закрепить SSH без прошивки».',
+ 'yandexmidi':'Прошивка не доверяет сертификату мастера (TLS UNKNOWN_CA): на сборках после 21.10.2026 (включая 0.380.1) локальный HTTPS-метод на этой сборке не сработает. Сделайте заводской сброс Станции 2 (кнопка отключения микрофона или центральная сенсорная кнопка при включении питания): recovery загрузит factory-4/factory-6, который доверяет серверу, и мастер сам предложит .295. Если после сброса снова пришла эта сборка или OTA не принимает .295 — не повторяйте сброс, нажмите «Скачать диагностику ZIP» и остановитесь. Проверьте также часы колонки (после factory-сброса бывает 2023 год — синхронизируйте время) и IPv6 DNS роутера. Если Root/ADB уже доступен, нажмите «Закрепить SSH без прошивки».',
+}
+def ca_rejected_message(platform=''):
+ return CA_REJECTED_FACTORY_MESSAGES.get(platform,CA_REJECTED_MESSAGE)
 
 class InitialSetup:
     def __init__(self,app):
@@ -34,13 +40,14 @@ class InitialSetup:
             prepare_reason=('Сначала сохраните модель, IP и идентификатор станции в шаге 1.' if not identity else 'Первичная установка Root для этой модели пока не поддержана.' if not supported else '')
             if s.get('approved_factory') or s.get('streaming'):prepare_reason='Установка уже разрешена. Используйте продолжение установки в шаге 3.'
             ca_rejected=bool(s.get('ca_rejected'));factory_unknown=bool(supported and factory and not s.get('factory_supported'))
+            ca_message=ca_rejected_message(platform) if ca_rejected else ''
             reason=''
             if not supported or not identity:reason=prepare_reason
             elif done:reason='Root и SSH уже работают — этот шаг можно пропустить.'
             elif not s.get('listening'):reason='В шаге 1 нажмите «Подготовить установку .369»: мастер сам запустит передачу прошивки и настроит DNS.'
             elif not s.get('helper_current'):reason='Повторите подготовку в шаге 1, чтобы обновить локальный сервер.'
             elif s.get('approved_factory'):reason='Установка уже разрешена. Дождитесь загрузки или нажмите «Продолжить установку».'
-            elif ca_rejected:reason=CA_REJECTED_MESSAGE
+            elif ca_rejected:reason=ca_message
             elif not factory:reason='Ожидается запрос заводской прошивки от станции. Завершите настройку в шаге 2. Если уже настроили её, переподключите Wi-Fi без нового заводского сброса.'
             elif factory_unknown:reason='Заводская прошивка '+factory+' не проверялась мастером. Установку .369 можно разрешить только отдельной галочкой о риске.'
             elif s.get('streaming'):reason='Идёт передача прошивки. Не отключайте питание.'
@@ -51,7 +58,7 @@ class InitialSetup:
             out[host]={'supported':supported,'platform':platform,'target':version,'pc_ip':self.pc_address(host),'network_method':self.plans.get(host,{}).get('network_method','router'),
                 'done':done,'manual_dns':bool(self.plans.get(host,{}).get('manual_dns')),'prepare_reason':prepare_reason,'can_prepare':not prepare_reason,
                 'install_reason':reason,'can_install':bool(not reason and not factory_unknown),'can_unknown_install':can_unknown_install,'factory_unknown':factory_unknown,
-                'ca_rejected':ca_rejected,'ca_reason':CA_REJECTED_MESSAGE if ca_rejected else '', 'can_existing_finish':bool(ca_rejected and not s.get('streaming') and not done),
+                'ca_rejected':ca_rejected,'ca_reason':ca_message, 'can_existing_finish':bool(ca_rejected and not s.get('streaming') and not done),
                 'can_finish':bool(s.get('adb_available') and not s.get('streaming') and not done),
                 'can_resume':bool(s.get('approved_factory') and not done),
                 'prepared':bool(s.get('listening') and s.get('helper_current') and network_ready),'factory':factory,
@@ -121,11 +128,11 @@ class InitialSetup:
             return adb.shell('fw_printenv -n boot_to_recovery').strip()==b'0'
         except WizardError:return False
     def wait_and_finish(self,host):
-        deadline=time.monotonic()+720;previous=''
+        ca_message=ca_rejected_message(self.target(host)[2]);deadline=time.monotonic()+720;previous=''
         try:
             while time.monotonic()<deadline:
                 s=self.app.rooting.public().get(host,{})
-                if s.get('ca_rejected') and not s.get('streaming'):raise WizardError(CA_REJECTED_MESSAGE)
+                if s.get('ca_rejected') and not s.get('streaming'):raise WizardError(ca_message)
                 if s.get('adb_available') and not s.get('streaming') and self.ready(host):
                     self.set(host,message='Станция загрузила .369. Сохраняем оригиналы, закрепляем Root и SSH, отключаем OTA и проверяем перезагрузку.')
                     self.app.rooting.finish(host);self.app.refresh([host])
@@ -138,5 +145,5 @@ class InitialSetup:
             raise WizardError('За 12 минут загрузка .369 не подтверждена. Проверьте питание и сеть, затем нажмите «Продолжить установку». Новая запись автоматически не разрешается.')
         except Exception:
             ca=self.app.rooting.public().get(host,{}).get('ca_rejected')
-            self.set(host,phase='interrupted',message=CA_REJECTED_MESSAGE if ca else 'Установка требует проверки. Сохранены оригиналы и состояние; используйте продолжение установки или дополнительные настройки.')
+            self.set(host,phase='interrupted',message=ca_message if ca else 'Установка требует проверки. Сохранены оригиналы и состояние; используйте продолжение установки или дополнительные настройки.')
             raise

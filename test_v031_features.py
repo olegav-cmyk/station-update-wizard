@@ -12,7 +12,7 @@ import core
 import diagnostics_export
 import root_server
 import rooting
-from initial_setup import CA_REJECTED_MESSAGE, InitialSetup
+from initial_setup import CA_REJECTED_MESSAGE, InitialSetup, ca_rejected_message
 from ota_format import validate_ota
 
 HOST = "192.168.1.20"
@@ -127,7 +127,18 @@ class InitialSetupFeatureTests(unittest.TestCase):
             self.flow.wait_and_finish(HOST)
         self.assertIn("UNKNOWN_CA", str(ctx.exception))
         self.assertEqual(self.flow.plans[HOST]["phase"], "interrupted")
-        self.assertEqual(self.flow.plans[HOST]["message"], CA_REJECTED_MESSAGE)
+        self.assertEqual(self.flow.plans[HOST]["message"], ca_rejected_message("yandexmini_2"))
+
+    def test_ca_rejected_message_guides_factory_reset_per_model(self):
+        for model, platform, expected in [("YNDX-00021", "yandexmini_2", ("factory-3", "factory-4", ".299")), ("YNDX-00051", "yandexmidi", ("factory-4", "factory-6", ".295"))]:
+            self.app.coordinator.profiles[HOST] = {"host": HOST, "model_id": model, "device_id": ID}
+            self.live.update(listening=True, helper_current=True, factory="", ca_rejected=True, adb_available=False, last_ingress_reason="TLSV1_ALERT_UNKNOWN_CA")
+            state = self.flow.public()[HOST]
+            self.assertEqual(state["platform"], platform)
+            for token in expected + ("UNKNOWN_CA", "диагностик", "не повторяйте"):
+                self.assertIn(token, state["install_reason"])
+            self.assertEqual(state["ca_reason"], state["install_reason"])
+        self.assertEqual(ca_rejected_message("unknown"), CA_REJECTED_MESSAGE)
 
     def test_finish_existing_uses_already_available_adb_root(self):
         self.root.finish = Mock()
