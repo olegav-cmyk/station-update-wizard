@@ -48,3 +48,27 @@ button.setup-prepare-primary{width:100%;min-height:58px;padding:15px 22px;font-s
 .step-lead{max-width:78ch}
 #station-dialog .primary,#station-dialog button:not(.secondary):not(.danger):not(.close){--button-bg:var(--ink)}
 @media(max-width:760px){.workspace-tabs{grid-template-columns:1fr}.workspace-tabs [role=tab]{min-height:0;padding:11px 14px}.setup-step{padding:20px}}
+
+/* Programs checklist (one column, bulk install/remove, per-program settings) */
+.programs-toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 12px;padding:11px 13px;background:#f3f6ef;border-radius:10px}
+.programs-toolbar .check{margin:0;align-items:center;gap:6px;font-size:12px;font-weight:600;display:flex}
+.programs-toolbar .check input{width:16px;height:16px;margin:0;padding:0;flex-shrink:0;accent-color:var(--green)}
+.programs-toolbar button{font-size:12px;min-height:36px;padding:7px 11px}
+.program-list{display:flex;flex-direction:column;gap:10px}
+.program-list-head,.program{display:grid;grid-template-columns:22px minmax(0,1fr) minmax(150px,auto);gap:12px;align-items:start}
+.program-list-head{padding:0 17px;font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.04em;text-transform:uppercase}
+.program.provider{padding:13px 17px;border-radius:12px;background:#fff}
+.program-check{display:flex;align-items:center;justify-content:center;margin:0;padding-top:3px}
+.program-check input{width:18px;height:18px;margin:0;padding:0;flex-shrink:0;accent-color:var(--green);cursor:pointer}
+.program-body{min-width:0}
+.program .provider-head{margin-bottom:5px;justify-content:flex-start;flex-wrap:wrap;gap:4px 10px;align-items:center}
+.program .provider-head h4{margin:0;font-size:15px}
+.program-special{display:flex;flex-wrap:wrap;gap:6px}
+.program-special button{font-size:11.5px;min-height:32px;padding:5px 9px;white-space:normal;text-align:left}
+.program-status{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;align-items:flex-start;padding-top:2px}
+.program p{margin:0 0 5px;font-size:12.5px;color:var(--muted);line-height:1.55}
+.program details{margin-top:6px;padding-top:8px}
+.program summary{font-size:12px;padding-bottom:4px}
+.program .actions{margin-top:8px}
+@media(max-width:700px){.program-list-head{display:none}.program{grid-template-columns:22px minmax(0,1fr)}.program-status{grid-column:2;justify-content:flex-start}}
+@media(max-width:520px){.programs-toolbar button{flex:1 1 auto}}

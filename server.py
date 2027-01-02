@@ -141,13 +141,13 @@ class Application:
                 if provider in self.settings.get('api_providers',{}):break
         return result
     def work(self,b):
-        c=self.coordinator;action=b['action'];host=b.get('host','');self.warning='';keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','cancel-native','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','initial-finish-existing','experimental-ssh','experimental-root-boot','experimental-root-restore','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','experimental-rollback','phone-home-check','phone-stop','phone-recover','bridge-build','bridge-build-install']
+        c=self.coordinator;action=b['action'];host=b.get('host','');self.warning='';keep_awake=os.name=='nt' and action in ['install','native-install','update-station','resume','cancel-native','install-chatgpt','install-expert','install-application','update-expert','update-application','wifi-connect','expert-mode','remove-application','programs-batch','cleanup-station','root-finish','initial-prepare','initial-install','initial-resume','initial-finish-existing','experimental-ssh','experimental-root-boot','experimental-root-restore','experimental-ca-apply','experimental-ca-restore','experimental-ca-boot','experimental-prepare','experimental-rollback','phone-home-check','phone-stop','phone-recover','bridge-build','bridge-build-install']
         if keep_awake:
             import ctypes
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
         try:
             if action in ['initial-install','root-approve','native-install','update-station','install'] and getattr(self,'phone',None):self.phone.flash_ready(host)
-            if c.profiles.get(host,{}).get('experimental_adapter') and action in ['install-application','update-application','install-chatgpt','configure-chatgpt','expert-mode','update-expert','install-expert','remove-application','bridge-build-install']:
+            if c.profiles.get(host,{}).get('experimental_adapter') and action in ['install-application','update-application','programs-batch','install-chatgpt','configure-chatgpt','expert-mode','update-expert','install-expert','remove-application','bridge-build-install']:
                 from core import Device
                 from model_adapters import application_identity
                 require(b.get('application') not in ['amnezia','ssh'],'Обновление VPN/SSH этого маршрута пока не реализовано. Используйте модельный этап SSH.')
@@ -260,6 +260,13 @@ class Application:
                 elif application=='chatgpt':
                     chat=self.settings['chatgpt'];self.remember_chatgpt(b.get('model') or chat['model'],b.get('reasoning') or chat['reasoning'])
                 self.refresh([host]);self.notice=NAMES[application]+': установка и проверки завершены.'
+            elif action=='programs-batch':
+                from app_batch import run_batch
+                try:result=run_batch(self,host,b.get('op'),b.get('applications'),b.get('confirmation',''))
+                finally:
+                    try:self.refresh([host])
+                    except Exception:pass
+                self.warning=result.get('warning','');self.notice='Операция с программами завершена с замечаниями.' if self.warning else result['message']
             elif action=='wifi-login':self.wifi.account.login();self.notice=self.wifi.account.public()['message']
             elif action=='wifi-logout':self.wifi.account.logout();self.notice=self.wifi.account.public()['message']
             elif action in ['wifi-connect','wifi-check']:
